@@ -11,13 +11,16 @@ public sealed class RipgrepVersionTests
 {
     // Captured from the actual binaries: 14.1.1 is what Debian/apt ships and
     // what the CI runner had before it was pinned; 15.2.0 is the first
-    // generation that counts matchless searches.
+    // generation that counts matchless searches; 16.0.0 the first whose glob
+    // classes never match '/', which the native lister's translator follows.
     private const string Rg14 = "ripgrep 14.1.1 (rev 4649aa9700)";
     private const string Rg15 = "ripgrep 15.2.0 (rev e89fff89ac)";
+    private const string Rg16 = "ripgrep 16.0.0 (rev 669cb4c755)";
 
     [Theory]
     [InlineData(Rg14, 14)]
     [InlineData(Rg15, 15)]
+    [InlineData(Rg16, 16)]
     [InlineData("ripgrep 13.0.0\n-SIMD -AVX (compiled)\n+SIMD +AVX (runtime)", 13)]
     [InlineData("ripgrep 15.2.0", 15)]
     [InlineData("  ripgrep 16.0.1 (rev abc)  ", 16)]
@@ -38,15 +41,16 @@ public sealed class RipgrepVersionTests
     }
 
     [Fact]
-    public void The_apt_generation_is_refused_and_the_pinned_one_accepted()
+    public void Older_generations_are_refused_and_the_pinned_one_accepted()
     {
         RipgrepVersion.IsSupported(Rg14).ShouldBeFalse();
-        RipgrepVersion.IsSupported(Rg15).ShouldBeTrue();
+        RipgrepVersion.IsSupported(Rg15).ShouldBeFalse();
+        RipgrepVersion.IsSupported(Rg16).ShouldBeTrue();
     }
 
     [Fact]
-    public void The_minimum_is_the_release_that_fixed_the_summary_stats() =>
-        RipgrepVersion.MinimumMajor.ShouldBe(15);
+    public void The_minimum_is_the_release_whose_glob_classes_the_translator_follows() =>
+        RipgrepVersion.MinimumMajor.ShouldBe(16);
 
     /// <summary>
     /// Whatever rg is on this machine must satisfy the gate — otherwise the

@@ -1004,12 +1004,17 @@ are deployed, uploads are off until a deployment enables them.
   surface agrees with, that `vault_read` refuses, and that rode inside
   `nextCursor` as the resume position. Prefixed searches hid it (rg echoes
   those verbatim) and so did every test, which all passed `pathPrefixes`.
-- **ripgrep 15+ is part of the query contract, not a packaging choice.**
+- **ripgrep 16+ is part of the query contract, not a packaging choice.**
   rg 14 and earlier report `"searches": 0` in the JSON summary for a query
   that matched nothing, so `scanned_files` — the evidence that "no match"
   means exhaustively searched — collapses to zero while the envelope still
-  claims `truncated: false`. Nothing errors. `knapper doctor` FAILS below 15
-  (`RipgrepVersion`), the server WARNS at boot and keeps serving — the same
+  claims `truncated: false`. Nothing errors. rg 15 let a glob character
+  class match `/` (`Notes[!x]Daily.md` hit `Notes/Daily.md`); rg 16 does
+  not, and `Globbing.Translate` follows 16 — on 15 the two surfaces
+  disagree about what a glob means, again with nothing erroring. POSIX
+  classes (`[[:digit:]]`, new in 16) are REFUSED by `Globbing.Validate`
+  rather than translated: same string, two meanings across rg releases.
+  `knapper doctor` FAILS below 16 (`RipgrepVersion`), the server WARNS at boot and keeps serving — the same
   gate/warn split as the case-sensitivity probe, for the same reason — CI
   pins a release build, and the runbook installs one: Debian's apt package
   is still 14.x. Both callers go through `RipgrepVersion.Read`, so doctor and

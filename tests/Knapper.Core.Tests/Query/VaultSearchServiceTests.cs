@@ -106,6 +106,26 @@ public sealed class VaultSearchServiceTests : IClassFixture<FixtureVault>
     }
 
     [Fact]
+    public void Separate_multiline_matches_are_each_reported_at_their_own_line()
+    {
+        // rg 15 folded every multiline match in a file into ONE JSON event
+        // anchored at the first match's line, so the second match here came
+        // back as line 1 at a "column" that was really a byte offset into a
+        // four-line block. rg 16 (#1983) emits one event per separated
+        // match, and the position is the match's own line and column — the
+        // (path, line, column) cursor position stays total either way.
+        var result = _vault.Search.SearchMatches(new VaultSearchQuery
+        {
+            Pattern = @"needle 0\nline [13] ",
+            Multiline = true,
+            IncludeGlobs = ["many/needles-0.md"],
+        });
+        result.Items.Select(m => (m.Line, m.Column)).ShouldBe([(1, 8), (3, 8)]);
+        result.Items.Select(m => m.Text).ShouldBe(
+            ["line 0 needle 0\nline 1 needle 0", "line 2 needle 0\nline 3 needle 0"]);
+    }
+
+    [Fact]
     public void Unicode_pattern_matches_in_unicode_paths()
     {
         var result = _vault.Search.SearchMatches(Q("käse"));

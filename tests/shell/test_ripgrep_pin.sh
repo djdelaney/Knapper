@@ -7,7 +7,7 @@
 #   ops/claude-cloud-setup.sh  — the version cloud dev sessions run
 #
 # "Bump all three together" is a comment, and comments do not fail builds.
-# A drifted copy is silent: CI green on 15.x while production installs
+# A drifted copy is silent: CI green on 16.x while production installs
 # whatever the runbook still says, or a cloud session testing a different
 # binary from the one CI blessed. This makes the drift loud.
 #
