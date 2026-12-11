@@ -23,7 +23,7 @@ resolve it, don't pick a winner.**
 |---|---|---|---|---|
 | 1 | bare rootfs; **archive #1** (pre-vault, disposable) | — | — | scratch CT 9nn, transient |
 | 2 | mail stack | — | — | `MailReport always`, reverted in-section |
-| 3 / 3b | rg 15, node, empty `/vault`, persistent journal | — | — | — (first reboot; DNS re-checked) |
+| 3 / 3b | rg 16, node, empty `/vault`, persistent journal | — | — | — (first reboot; DNS re-checked) |
 | 4 | **`/vault` = Helios, syncing** | `obsidian-headless` | — | — |
 | 5 | `/opt/knapper`, units | + `knapper` :3535, heartbeat timer | loopback | `_deploy-check/` + conflict fixture, transient and **synced to Dan's devices** while they exist; services stopped during gates |
 | 6 | tunnel config, Access apps 1–2 | + `cloudflared` | prod hostname, loopback | — |
@@ -184,23 +184,25 @@ takes over the sendmail path.
 # A missing jq there fails as `jq: command not found` with the curl having
 # already succeeded, which reads like the health endpoint being broken.
 apt install git jq
-# ripgrep 15+ from the RELEASE build, NOT apt: Debian 13 ships 14.x, which
+# ripgrep 16+ from the RELEASE build, NOT apt: Debian 13 ships 14.x, which
 # reports "searches": 0 for a query with no matches and so empties the
-# scannedFiles evidence behind every "no match" answer. `knapper doctor`
-# fails on anything older. Pin the version; never float latest.
+# scannedFiles evidence behind every "no match" answer; and rg 15 lets a glob
+# character class match '/', which vault_files' glob translator (following
+# rg 16) does not. `knapper doctor` fails on anything older. Pin the
+# version; never float latest.
 # The hash is pinned WITH the version: this binary is on every search path
 # the vault has, so a tampered download must fail here, loudly, not install.
-# It is ripgrep's own published .sha256 for this asset (checked 2026-09-24);
+# It is ripgrep's own published .sha256 for this asset (checked 2026-12-10);
 # bump both lines together, with ci.yml's and ops/claude-cloud-setup.sh's
 # copies (tests/shell/test_ripgrep_pin.sh fails CI on any drift).
-RG=15.2.0
-RG_SHA256=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
+RG=16.0.0
+RG_SHA256=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
 curl -sSLf -o /tmp/rg.tar.gz \
   "https://github.com/BurntSushi/ripgrep/releases/download/${RG}/ripgrep-${RG}-x86_64-unknown-linux-musl.tar.gz"
 echo "${RG_SHA256}  /tmp/rg.tar.gz" | sha256sum -c -   # must print OK; stop here if not
 tar xzf /tmp/rg.tar.gz -C /tmp
 install "/tmp/ripgrep-${RG}-x86_64-unknown-linux-musl/rg" /usr/local/bin/rg
-rg --version                                  # must report 15.x or newer
+rg --version                                  # must report 16.x or newer
 # Node 22 (NodeSource) for the Obsidian CLI:
 npm install -g obsidian-headless@<PINNED>     # pin the version; never float latest
 useradd -r -m -d /home/knapper -s /usr/sbin/nologin knapper
@@ -510,7 +512,7 @@ absence of red means the checks ran.
 Dan's devices. From loopback it checks the contract the wire carries — the
 14 locked tool names exactly (a partially-registered surface answers
 `tools/list` without complaint), the routing instruction, a no-match search
-that still reports `scannedFiles > 0` (the live ripgrep-15 evidence check),
+that still reports `scannedFiles > 0` (the live rg-14 regression check),
 a well-formed completeness envelope, whole-file SHAs on reads, and a typed
 `[NotFound]` from the mutation surface. It announces the ingress checks it
 SKIPPED over loopback; §6 re-runs it through the tunnel, where those are the
@@ -1663,6 +1665,9 @@ that needs no comparison at all.
 
 Also confirm `knapper doctor` still passes: a release can add a dependency
 gate (ripgrep's minimum major is the precedent) that the CT does not satisfy.
+When a release raises the ripgrep minimum (16, from the release after 0.16.2),
+run §3's ripgrep block in the CT before §10.2, not after: the pinned version
+and hash there are the ones the release was tested against.
 
 ### 10.4 Rollback
 

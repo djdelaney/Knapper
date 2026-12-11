@@ -14,11 +14,21 @@ namespace Knapper.Core.Query;
 /// older rg the envelope keeps claiming <c>truncated: false</c> while its
 /// only supporting number collapses to zero — a degradation with no error
 /// attached, which is why `knapper doctor` FAILS on it rather than warning.
+///
+/// rg 16 raised the floor for a second, equally silent reason: glob
+/// character classes stopped matching '/' (#2745), and the native lister's
+/// translator (<see cref="Globbing"/>) follows 16. Under rg 15
+/// <c>vault_search</c> matches "Notes[!x]Daily.md" against "Notes/Daily.md"
+/// while <c>vault_files</c> does not — the two surfaces disagreeing about
+/// what a glob means, with nothing erroring on either side.
 /// </summary>
 public static partial class RipgrepVersion
 {
-    /// <summary>Oldest rg whose JSON summary counts matchless searches.</summary>
-    public const int MinimumMajor = 15;
+    /// <summary>
+    /// Oldest rg the query contract holds on: 15 for summary stats that count
+    /// matchless searches, 16 for glob classes that never match '/'.
+    /// </summary>
+    public const int MinimumMajor = 16;
 
     /// <summary>`rg --version` leads with "ripgrep &lt;major&gt;.&lt;minor&gt;.&lt;patch&gt;", optionally
     /// followed by a revision and feature lines.</summary>
@@ -40,7 +50,7 @@ public static partial class RipgrepVersion
         return null;
     }
 
-    /// <summary>True when this rg counts matchless searches in its summary stats.</summary>
+    /// <summary>True when this rg is at least <see cref="MinimumMajor"/>.</summary>
     public static bool IsSupported(string versionOutput) =>
         ParseMajor(versionOutput) is { } major && major >= MinimumMajor;
 

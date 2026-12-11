@@ -7,7 +7,7 @@
 #   ops/claude-cloud-setup.sh  — the version cloud dev sessions run
 #
 # "Bump all three together" is a comment, and comments do not fail builds.
-# A drifted copy is silent: CI green on 15.x while production installs
+# A drifted copy is silent: CI green on 16.x while production installs
 # whatever the runbook still says, or a cloud session testing a different
 # binary from the one CI blessed. This makes the drift loud.
 #
@@ -66,6 +66,16 @@ shape "claude-cloud-setup.sh RG_SHA256" "$CL_SHA" "$SHA"
 # The setup script is pasted into claude.ai rather than run by anything in
 # this repo, so a syntax error would surface only as a failed environment.
 bash -n "$ROOT/ops/claude-cloud-setup.sh" 2>/dev/null || fail "ops/claude-cloud-setup.sh does not parse (bash -n)"
+
+# The claude.ai settings field it is pasted into holds at most 100 lines of
+# at most 200 bytes (docs/cloud-development.md), and the script sits at the
+# limit. Nothing else here can see the paste, so a comment that wraps one
+# line longer would only surface when the paste is refused or cut.
+LIMITS=$(LC_ALL=C awk '{ if (length($0) > 200) long++ } END { print NR, long + 0 }' "$ROOT/ops/claude-cloud-setup.sh")
+LINES=${LIMITS% *}
+LONG=${LIMITS#* }
+[ "$LINES" -le 100 ] || fail "ops/claude-cloud-setup.sh is $LINES lines; the settings field holds 100"
+[ "$LONG" -eq 0 ] || fail "ops/claude-cloud-setup.sh has $LONG line(s) over 200 bytes; the settings field refuses them"
 
 [ "$FAILURES" -eq 0 ] || exit 1
 echo "   ripgrep pin ${CI_VER} agrees across ci.yml, runbook, cloud setup"

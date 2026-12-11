@@ -93,6 +93,45 @@ internal static class Globbing
                 "exclude_globs (pass the pattern WITHOUT the '!'), and vault_files has no exclusion " +
                 "filter, so narrow it positively with glob, extensions or path_prefix");
         }
+        // A POSIX class inside a bracket expression ("[[:digit:]]") is
+        // REFUSED, the leading-'!' rule again. ripgrep 16 reads it as a class
+        // (#2962); ripgrep 15 read the same string as the class "[:digit:"
+        // followed by a literal ']' and matched nothing; the native lister
+        // reads it as 15 did. Same string, two meanings, both confident — and
+        // which one vault_search gives depends on the rg build on the box.
+        // Refusing any "[:" inside a class is slightly broader than the POSIX
+        // syntax ("[[:]" is a legal class of '[' and ':'), which costs nothing:
+        // the spelled-out range ("[0-9]", "[a-zA-Z]") means one thing everywhere.
+        for (var i = 0; i < glob.Length; i++)
+        {
+            if (glob[i] != '[')
+                continue;
+            var end = ClassEnd(glob, i);
+            if (end < 0)
+                break; // unbalanced — Translate and rg each refuse it themselves
+            if (glob.AsSpan(i + 1, end - i - 1).IndexOf("[:", StringComparison.Ordinal) >= 0)
+            {
+                throw new KnapperException(VaultErrorCode.InvalidArgument,
+                    $"POSIX character classes ('[:name:]' inside '[...]') are not supported: {glob} — " +
+                    "ripgrep releases disagree about what they mean; spell the range out instead, " +
+                    "e.g. [0-9] or [a-zA-Z]");
+            }
+            i = end;
+        }
+    }
+
+    /// <summary>
+    /// Index of the ']' closing the class opened at <paramref name="start"/>,
+    /// or -1 when it is unbalanced. A ']' first in the class (after an
+    /// optional '!') is literal, as in rg's globset.
+    /// </summary>
+    private static int ClassEnd(string glob, int start)
+    {
+        var end = glob.IndexOf(']', start + 1);
+        // "[]abc]" — a ']' first in the class is literal.
+        if (end == start + 1 || (end == start + 2 && glob[start + 1] == '!'))
+            end = glob.IndexOf(']', end + 1);
+        return end;
     }
 
     /// <summary>
@@ -237,7 +276,9 @@ internal static class Globbing
     /// extends a..z down to '[') is an error in globset — it reached the .NET
     /// parser here and came back an untyped [Internal] from vault_files while
     /// vault_search, which lets rg parse, answered [InvalidArgument].
-    /// Measured against rg 15.1; the differential test pins the agreement.
+    /// Measured against rg 15.1 and re-measured on rg 16.0; the differential
+    /// test pins the agreement. That '/' is never in a class is applied by the
+    /// caller, after these ranges are read.
     /// </summary>
     private static List<(char Lo, char Hi)> RgClassRanges(string body, string glob)
     {
@@ -294,10 +335,7 @@ internal static class Globbing
 
     private static int TranslateClass(string glob, int start, StringBuilder sb)
     {
-        var end = glob.IndexOf(']', start + 1);
-        // "[]abc]" — a ']' first in the class is literal.
-        if (end == start + 1 || (end == start + 2 && glob[start + 1] == '!'))
-            end = glob.IndexOf(']', end + 1);
+        var end = ClassEnd(glob, start);
         if (end < 0)
             throw new KnapperException(VaultErrorCode.InvalidArgument, $"unbalanced '[' in glob: {glob}");
 
@@ -305,8 +343,44 @@ internal static class Globbing
         var negated = body.StartsWith('!');
         if (negated)
             body = body[1..];
+        var ranges = RgClassRanges(body, glob);
+        // A class NEVER matches '/', negated or not (ripgrep 16, #2745 —
+        // globset with literal_separator, which is how rg builds --glob and
+        // --iglob overrides). rg 15 let "Notes[!x]Daily.md" match
+        // "Notes/Daily.md" and "[.-0]" match '/', and so did this translator;
+        // on rg 16 vault_search stopped matching them while vault_files kept
+        // on, in the green — the glob differential had no class that could
+        // meet a separator. A negated class adds '/' to what it excludes; a
+        // positive one has '/' carved out of every range that spans it.
+        if (negated)
+        {
+            ranges.Add(('/', '/'));
+        }
+        else
+        {
+            var carved = new List<(char Lo, char Hi)>(ranges.Count + 1);
+            foreach (var (lo, hi) in ranges)
+            {
+                if (hi < '/' || lo > '/')
+                {
+                    carved.Add((lo, hi));
+                    continue;
+                }
+                if (lo < '/')
+                    carved.Add((lo, (char)('/' - 1)));
+                if (hi > '/')
+                    carved.Add(((char)('/' + 1), hi));
+            }
+            ranges = carved;
+            if (ranges.Count == 0)
+            {
+                // "[/]" — a class of nothing but the separator matches nothing.
+                sb.Append(@"[^\u0000-\uFFFF]");
+                return end + 1;
+            }
+        }
         sb.Append('[').Append(negated ? "^" : "");
-        foreach (var (lo, hi) in RgClassRanges(body, glob))
+        foreach (var (lo, hi) in ranges)
         {
             sb.Append(EscapeInClass(lo));
             if (hi != lo)

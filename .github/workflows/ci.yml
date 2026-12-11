@@ -67,15 +67,17 @@ jobs:
       # rg 14 reports "searches": 0 in its JSON summary for a query with no
       # matches, which empties scannedFiles: the evidence that "no match" means
       # "the scope was exhaustively searched" rather than "nothing was looked
-      # at". rg 15 counts them correctly. apt still ships 14.x, so pin the
-      # release binary and test the configuration the code actually assumes.
+      # at". rg 15 counts them correctly, and rg 16 is the first whose glob
+      # character classes never match '/', which vault_files' native glob
+      # translator follows. apt still ships 14.x, so pin the release binary
+      # and test the configuration the code actually assumes.
       - name: Install ripgrep (pinned)
         run: |
-          RG_VERSION=15.2.0
+          RG_VERSION=16.0.0
           # ripgrep's published .sha256 for this asset; pinned with the
           # version, same pair as runbook §3 and ops/claude-cloud-setup.sh
           # (tests/shell/test_ripgrep_pin.sh fails the build on any drift).
-          RG_SHA256=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
+          RG_SHA256=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
           RG_DIR="ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl"
           curl -sSLf -o /tmp/rg.tar.gz \
             "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${RG_DIR}.tar.gz"

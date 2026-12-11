@@ -412,9 +412,11 @@ int Doctor()
             throw new InvalidOperationException($"unrecognized `rg --version` output: '{firstLine}'");
         if (major < RipgrepVersion.MinimumMajor)
             throw new InvalidOperationException(
-                $"found '{firstLine}', need {RipgrepVersion.MinimumMajor}+ — older rg reports \"searches\": 0 " +
+                $"found '{firstLine}', need {RipgrepVersion.MinimumMajor}+ — rg 14 reports \"searches\": 0 " +
                 "for a query with no matches, which empties the scannedFiles evidence behind every " +
-                "\"no match\" answer. Install a 15.x release build; Debian's apt package is still 14.x.");
+                "\"no match\" answer, and rg 15 lets a glob character class match '/', so vault_search " +
+                "and vault_files disagree about what a glob means. Install the pinned release build " +
+                "(runbook §3); Debian's apt package is still 14.x.");
         return true;
     });
     Check("git repo is LOCAL-ONLY — no remote (brief §10, hard prohibition)", () =>

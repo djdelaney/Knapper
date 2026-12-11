@@ -803,7 +803,7 @@ internal static class Verify
                         throw new InvalidOperationException(
                             "scannedFiles is 0 for a query that matched nothing — this is the ripgrep 14 " +
                             "signature: \"no match\" arrives with no evidence the scope was searched. " +
-                            "Install a 15.x release build (`knapper doctor` on the CT gates this)");
+                            "Install the pinned release build (`knapper doctor` on the CT gates this)");
                     }
                 }).ConfigureAwait(false);
 

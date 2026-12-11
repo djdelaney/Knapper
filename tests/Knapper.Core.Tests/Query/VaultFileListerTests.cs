@@ -49,6 +49,12 @@ public sealed class VaultFileListerTests : IClassFixture<FixtureVault>
         // "[0-9-[]" extends 0..9 up to '['.
         "many/needles-[[0].md", "many/needles-[-2].md",
         "many/needles-[0-1-3].md", "many/needles-[0-9-[].md", "many/needles-[1-].md",
+        // A class never matches '/', negated or not (rg 16, #2745). rg 15
+        // matched every one of these against a path through the separator,
+        // and so did the translator; none of the cases above could tell,
+        // because no class in them ever stood where a '/' could be.
+        "Notes[!x]Daily.md", "Notes[!a-z]Sub/Deep.md", "*[!x]Deep.md",
+        "Notes[/]Daily.md", "Notes[.-0]Daily.md", "many/needles-[.-1].md",
         "{Notes,fm}/*.md", "*.{md,sh}",
         "with spaces/*.md", "Projects/pröject.md",
         // The exact-path globs a file-as-prefix refusal hands out
@@ -85,6 +91,39 @@ public sealed class VaultFileListerTests : IClassFixture<FixtureVault>
 
         // A '!' INSIDE a class is untouched — that one really is negation.
         Should.NotThrow(() => Globbing.Validate("many/needles-[!01].md"));
+    }
+
+    [Theory]
+    [InlineData("many/needles-[[:digit:]].md")]
+    [InlineData("many/needles-[![:alpha:]].md")]
+    [InlineData("many/needles-[0[:digit:]].md")]
+    [InlineData("[[:upper:]]*/*.md")]
+    public void A_posix_class_is_refused_identically_on_both_surfaces(string glob)
+    {
+        // rg 16 reads "[[:digit:]]" as a class of digits; rg 15 read it as
+        // the class "[:digit:" plus a literal ']' and matched nothing, which
+        // is also what the translator would do. Refused before either
+        // reading can answer.
+        Should.Throw<KnapperException>(() => Globbing.Validate(glob))
+            .Code.ShouldBe(VaultErrorCode.InvalidArgument);
+        Should.Throw<KnapperException>(() => _vault.Lister.List(new VaultFilesQuery { Glob = glob }))
+            .Code.ShouldBe(VaultErrorCode.InvalidArgument);
+        Should.Throw<KnapperException>(() => _vault.Search.SearchMatches(
+            new VaultSearchQuery { Pattern = "needle", IncludeGlobs = [glob] }))
+            .Code.ShouldBe(VaultErrorCode.InvalidArgument);
+        Should.Throw<KnapperException>(() => _vault.Search.SearchMatches(
+            new VaultSearchQuery { Pattern = "needle", ExcludeGlobs = [glob] }))
+            .Code.ShouldBe(VaultErrorCode.InvalidArgument);
+    }
+
+    [Fact]
+    public void A_colon_class_that_is_not_posix_shaped_still_works()
+    {
+        // Only "[:" INSIDE a class is refused; a class that merely contains
+        // ':' (or starts with it) means the same thing to every rg.
+        Should.NotThrow(() => Globbing.Validate("many/needles-[:0].md"));
+        _vault.Lister.List(new VaultFilesQuery { Glob = "many/needles-[:0].md" })
+            .Items.Select(i => i.Path).ShouldBe(["many/needles-0.md"]);
     }
 
     private string[] RipgrepFiles(params string[] extra)

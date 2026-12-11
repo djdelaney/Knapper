@@ -352,9 +352,10 @@ else if (!RipgrepVersion.IsSupported(ripgrepProbe.Output!))
     // the version alone says a wrong one answered but not which.
     startupLogger.LogWarning(
         "ripgrep at {Resolved} is older than the required major version {Minimum} (found '{Found}'). " +
-        "Searches still run, but a query with no matches reports scanned_files 0, so \"no match\" " +
-        "carries no evidence that the scope was searched. Install a current release build; Debian's " +
-        "apt package is older.",
+        "Searches still run, but on rg 14 a query with no matches reports scanned_files 0, so \"no " +
+        "match\" carries no evidence that the scope was searched, and on rg 15 a glob character class " +
+        "can match '/' in vault_search but not in vault_files. Install the pinned release build; " +
+        "Debian's apt package is older.",
         ripgrepProbe.ResolvedPath,
         RipgrepVersion.MinimumMajor,
         ripgrepProbe.Output!.Split('\n')[0].Trim());

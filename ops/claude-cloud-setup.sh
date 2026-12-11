@@ -1,6 +1,6 @@
 #!/bin/bash
 # Claude cloud environment setup for Knapper (also fits Mailvec and other repos):
-# .NET 11 SDK, pinned ripgrep 15, sqlite3 CLI, Mailvec's sqlite-vec.
+# .NET 11 SDK, pinned ripgrep 16, sqlite3 CLI, Mailvec's sqlite-vec.
 # MASTER COPY: Knapper's ops/claude-cloud-setup.sh; the settings field is a paste.
 # Runs as root AFTER the session's repos are cloned, from the directory holding
 # the checkouts; a session may carry several repos. Output also goes
@@ -64,12 +64,12 @@ dotnet --list-sdks | grep -q "^${DOTNET_SDK} " || { echo "SDK ${DOTNET_SDK} miss
 [ ! -e /usr/bin/dotnet ] || { echo "/usr/bin/dotnet still present" >&2; exit 1; }
 
 # -- ripgrep (pinned) ---------------------------------------------------------
-# rg 15+ is part of Knapper's query contract: rg 14 reports "searches": 0 on a
-# no-match query, which empties scannedFiles, so "no match" stops proving the
-# scope was searched. Same version and hash as Knapper's .github/workflows/ci.yml
+# rg 16+ is Knapper's query contract: rg 14 reports "searches": 0 on a no-match
+# query (scannedFiles empties), and rg 15 lets a glob class match '/', unlike
+# vault_files. Same version and hash as Knapper's .github/workflows/ci.yml
 # and runbook §3; bump all three together.
-RG_VERSION=15.2.0
-RG_SHA256=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
+RG_VERSION=16.0.0
+RG_SHA256=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
 RG_DIR="ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl"
 
 # Remove Ubuntu's rg 14.x so the pinned one is the only ripgrep on the box.

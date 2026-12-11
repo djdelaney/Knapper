@@ -269,7 +269,7 @@ public sealed class VaultSearchService(
             args.Add("--iglob=*." + ext);
         // The hidden guard. An include glob — or the extension sugar above —
         // WHITELISTS a path in rg's override set, and a whitelist overrides
-        // rg's OWN hidden-file filter: measured on rg 15.2.0, `--glob=*.md`
+        // rg's OWN hidden-file filter: measured on rg 15.2.0 and 16.0.0, `--glob=*.md`
         // returns `.hidden.md`. So every search carrying a glob or an
         // extension surfaced dot-FILES that `vault_files` never lists,
         // breaking "hidden means invisible on BOTH surfaces" in the green —
@@ -407,7 +407,7 @@ public sealed class VaultSearchService(
         // QueryCursor.ComparePathUtf8 is THE path order of the query surface
         // and this list IS a path order: rg does not sort globally across
         // multiple search roots, it emits one internally-sorted group per
-        // root IN ARGV ORDER (verified against rg 15.2.0), so argv order is
+        // root IN ARGV ORDER (verified against rg 15.2.0 and 16.0.0), so argv order is
         // the emission order the (path,line,column) cursor filter is compared
         // against. Ordinal and byte order diverge exactly where a non-BMP
         // name (emoji — common in Obsidian) meets U+E000..U+FFFF: surrogates
