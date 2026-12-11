@@ -64,11 +64,10 @@ dotnet --list-sdks | grep -q "^${DOTNET_SDK} " || { echo "SDK ${DOTNET_SDK} miss
 [ ! -e /usr/bin/dotnet ] || { echo "/usr/bin/dotnet still present" >&2; exit 1; }
 
 # -- ripgrep (pinned) ---------------------------------------------------------
-# rg 16+ is part of Knapper's query contract: rg 14 reports "searches": 0 on a
-# no-match query, which empties scannedFiles, so "no match" stops proving the
-# scope was searched; rg 15 lets a glob class match '/', unlike vault_files.
-# Same version and hash as Knapper's .github/workflows/ci.yml and runbook §3;
-# bump all three together.
+# rg 16+ is Knapper's query contract: rg 14 reports "searches": 0 on a no-match
+# query (scannedFiles empties), and rg 15 lets a glob class match '/', unlike
+# vault_files. Same version and hash as Knapper's .github/workflows/ci.yml
+# and runbook §3; bump all three together.
 RG_VERSION=16.0.0
 RG_SHA256=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
 RG_DIR="ripgrep-${RG_VERSION}-x86_64-unknown-linux-musl"
