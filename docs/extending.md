@@ -396,6 +396,17 @@ Directory.Build.props <Version>          the one carrier
   `--deny-self-hosted-runners` (runbook §10), and refuses a version that is
   not newer than the installed one. Without `--source-digest` every main
   build ever signed passes, which is a downgrade path.
+- **What the (future) unattended updater must hold to**, because GitHub
+  Releases, their "latest" flag and any non-`v` tag can be created by
+  anything with `contents: write` (a branch workflow can grant itself that,
+  whatever the repository's default token setting):
+  select only tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$`, never "the latest
+  release"; take the tag's commit from git or the API, never from release
+  notes or the asset name (which carries only 7 hex digits); require the
+  asset name to be exactly `knapper-<tag version>+g<commit[0:7]>-linux-x64.tar.gz`;
+  resolve the commit before verifying and refuse an empty one (gh skips an
+  empty `--source-digest`); and refuse a version not newer than the
+  installed one, judged from the tag it verified.
 - `VersionSurfaceTests` (Core) pins the derivation and the single carrier;
   `HealthAndGuardTests.Every_surface_reports_the_same_build` pins that the
   three reporting surfaces agree. Both failure modes are otherwise silent —

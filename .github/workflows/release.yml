@@ -153,6 +153,12 @@ jobs:
       # The signed bundle is fetched and then verified AS A FILE, so the
       # bundle the release ships is the one that was checked, and a host can
       # verify against it without asking GitHub's attestation API.
+      #
+      # The download holds EVERY attestation stored for this digest, one per
+      # line, and anything with attestations:write in this repository (a
+      # branch's workflow, say) can add one. gh passes a file if any line
+      # passes, so each line is verified on its own and only the lines that
+      # meet the policy are shipped.
       - name: Fetch and verify the provenance attestation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -160,20 +166,30 @@ jobs:
           set -euo pipefail
           mkdir bundle
           (cd bundle && gh attestation download "../dist/${TARBALL}" --repo "${GITHUB_REPOSITORY}")
-          shopt -s nullglob
-          got=(bundle/*.jsonl)
-          if [ "${#got[@]}" -ne 1 ]; then
-            echo "::error::expected one attestation bundle for ${TARBALL}, got ${#got[@]}"
+          : > "dist/${TARBALL}.sigstore.jsonl"
+          n=0
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            n=$((n + 1))
+            printf '%s\n' "$line" > "bundle/line-${n}.jsonl"
+            if gh attestation verify "dist/${TARBALL}" \
+                 --bundle "bundle/line-${n}.jsonl" \
+                 --repo "${GITHUB_REPOSITORY}" \
+                 --cert-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main" \
+                 --source-ref refs/heads/main \
+                 --source-digest "${SHA}" \
+                 --deny-self-hosted-runners; then
+              printf '%s\n' "$line" >> "dist/${TARBALL}.sigstore.jsonl"
+            else
+              echo "::warning::attestation ${n} for ${TARBALL} does not meet the release policy; not shipped"
+            fi
+          done < <(cat bundle/*.jsonl)
+          kept="$(grep -c . "dist/${TARBALL}.sigstore.jsonl" || true)"
+          if [ "$kept" -lt 1 ]; then
+            echo "::error::no attestation for ${TARBALL} (of ${n}) verifies as ci.yml on main for ${SHA}"
             exit 1
           fi
-          mv "${got[0]}" "dist/${TARBALL}.sigstore.jsonl"
-          gh attestation verify "dist/${TARBALL}" \
-            --bundle "dist/${TARBALL}.sigstore.jsonl" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --cert-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main" \
-            --source-ref refs/heads/main \
-            --source-digest "${SHA}" \
-            --deny-self-hosted-runners
+          echo "Shipping ${kept} of ${n} attestation(s)"
 
       - name: Publish the release
         env:
@@ -184,8 +200,10 @@ jobs:
           # against: a tag moved meanwhile would publish these assets under a
           # tag that describes other code. (The tag ruleset is what really
           # stops that; this narrows the window to the create call.)
+          # ls-remote patterns match by SUFFIX (x/refs/tags/v1.2.3 would be
+          # listed too), so pick the exact ref, peeled when annotated.
           remote="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" "refs/tags/${GITHUB_REF_NAME}^{}" \
-                     | awk '{ sha = $1 } END { print sha }')"
+                     | awk -v r="refs/tags/${GITHUB_REF_NAME}" '$2 == r { s = $1 } $2 == r "^{}" { p = $1 } END { print (p != "" ? p : s) }')"
           if [ "$remote" != "$SHA" ]; then
             echo "::error::${GITHUB_REF_NAME} now points at '${remote}', not the checked ${SHA}. Nothing is published."
             exit 1

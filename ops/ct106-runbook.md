@@ -1468,19 +1468,25 @@ build identity `ops/publish.sh` produces from the clean tag, and the one a
 host-side installer will fetch. Check it from a checkout that has the tag:
 
 ```sh
+commit="$(git rev-list -n 1 v<v>)" && [ "${#commit}" = 40 ] || echo "STOP: no tag v<v> here"
 gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz \
   --bundle knapper-<v>+g<ref>-linux-x64.tar.gz.sigstore.jsonl \
   --repo djdelaney/Knapper \
   --cert-identity https://github.com/djdelaney/Knapper/.github/workflows/ci.yml@refs/heads/main \
-  --source-ref refs/heads/main --source-digest "$(git rev-list -n 1 v<v>)" \
+  --source-ref refs/heads/main --source-digest "$commit" \
   --deny-self-hosted-runners
 ```
+
+Resolve the commit FIRST and stop if it is empty: gh skips the digest check
+when `--source-digest` is empty, and a failed substitution inside the command
+line does not fail the command, so a missing tag would quietly verify any
+main build ever signed.
 
 Each flag is load-bearing. `--cert-identity` takes the exact workflow URL
 (`--signer-workflow` is matched as a prefix, so `ci.yml-anything.yml` would
 pass). `--source-digest` binds it to THIS release's commit: every push to main
 is signed, so without it an older, vulnerable tarball verifies just as well.
-`--deny-self-hosted-runners` refuses a build from a runner outside GitHub's.
+`--deny-self-hosted-runners` refuses a build from a runner outside GitHub's. (`--source-ref` alone would not pin the branch: gh compares it case-insensitively. The exact `--cert-identity` is what does.)
 This check, not `release.yml`'s own, is the gate: the workflow runs from the
 tagged commit, so its checks hold only while the owner alone can create `v*`
 tags.
