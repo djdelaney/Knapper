@@ -1457,7 +1457,7 @@ it plus the git revision, and the service reports that string at
 ops/release.sh --patch          # or --minor for a tool-surface or config change
 # push to main, wait for green CI, then run the printed tag commands
 #   (or: ops/release.sh --patch --ship, which does that and tags only on green)
-git checkout v<v> && git status --porcelain    # MUST print nothing
+git checkout --detach "refs/tags/v<v>" && git status --porcelain   # MUST print nothing
 ops/publish.sh                                 # → artifacts/knapper-<v>+g<ref>-linux-x64.tar.gz
 ```
 
@@ -1468,19 +1468,25 @@ build identity `ops/publish.sh` produces from the clean tag, and the one a
 host-side installer will fetch. Check it from a checkout that has the tag:
 
 ```sh
-commit="$(git rev-list -n 1 v<v>)" && [ "${#commit}" = 40 ] || echo "STOP: no tag v<v> here"
-gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz \
-  --bundle knapper-<v>+g<ref>-linux-x64.tar.gz.sigstore.jsonl \
-  --repo djdelaney/Knapper \
-  --cert-identity https://github.com/djdelaney/Knapper/.github/workflows/ci.yml@refs/heads/main \
-  --source-ref refs/heads/main --source-digest "$commit" \
-  --deny-self-hosted-runners
+commit="$(git rev-parse --verify --quiet "refs/tags/v<v>^{commit}")"
+if [ "${#commit}" = 40 ]; then
+  gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz \
+    --bundle knapper-<v>+g<ref>-linux-x64.tar.gz.sigstore.jsonl \
+    --repo djdelaney/Knapper \
+    --cert-identity https://github.com/djdelaney/Knapper/.github/workflows/ci.yml@refs/heads/main \
+    --source-ref refs/heads/main --source-digest "$commit" \
+    --deny-self-hosted-runners
+else
+  echo "STOP: no tag v<v> in this checkout (git fetch --tags)"; false
+fi
 ```
 
-Resolve the commit FIRST and stop if it is empty: gh skips the digest check
-when `--source-digest` is empty, and a failed substitution inside the command
-line does not fail the command, so a missing tag would quietly verify any
-main build ever signed.
+The commit is resolved FIRST and the verify runs only when it was found: gh
+skips the digest check when `--source-digest` is empty, so a missing tag
+would otherwise quietly verify any main build ever signed. The ref is spelled
+`refs/tags/…` because a bare `v<v>` resolves to a local BRANCH of that name
+if one exists — and a bare `git checkout v<v>` creates exactly that branch when the
+tag was never fetched but a remote branch of that name was.
 
 Each flag is load-bearing. `--cert-identity` takes the exact workflow URL
 (`--signer-workflow` is matched as a prefix, so `ci.yml-anything.yml` would

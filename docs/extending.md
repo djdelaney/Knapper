@@ -401,7 +401,9 @@ Directory.Build.props <Version>          the one carrier
   anything with `contents: write` (a branch workflow can grant itself that,
   whatever the repository's default token setting):
   select only tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$`, never "the latest
-  release"; take the tag's commit from git or the API, never from release
+  release"; take the tag's commit from git (`git rev-parse --verify
+  "refs/tags/vX.Y.Z^{commit}"` — fully qualified, because a bare `vX.Y.Z`
+  can resolve to a local branch of that name) or the API, never from release
   notes or the asset name (which carries only 7 hex digits); require the
   asset name to be exactly `knapper-<tag version>+g<commit[0:7]>-linux-x64.tar.gz`;
   resolve the commit before verifying and refuse an empty one (gh skips an

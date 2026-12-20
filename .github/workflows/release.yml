@@ -77,14 +77,20 @@ jobs:
       - name: Verify the tag is on main
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::${GITHUB_REF_NAME} points at $(git rev-parse --short=7 HEAD), which is not on main. Releases are cut from main only."
+          # Fully-qualified refs throughout: a bare "origin/main" can be
+          # shadowed by a tag or branch of that name.
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
+            echo "::error::${GITHUB_REF_NAME} points at ${SHA}, which is not on main. Releases are cut from main only."
             exit 1
           fi
+          # The first 7 characters, exactly as ci.yml named the tarball.
+          # Never "git rev-parse --short=7": in this full clone git lengthens
+          # an ambiguous prefix, which ci.yml's shallow clone never sees.
           {
-            echo "SHA=$(git rev-parse HEAD)"
-            echo "SHORT=$(git rev-parse --short=7 HEAD)"
+            echo "SHA=${SHA}"
+            echo "SHORT=${SHA:0:7}"
           } >> "$GITHUB_ENV"
 
       - name: Verify the tag matches <Version>
@@ -165,7 +171,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir bundle
-          (cd bundle && gh attestation download "../dist/${TARBALL}" --repo "${GITHUB_REPOSITORY}")
+          (cd bundle && gh attestation download "../dist/${TARBALL}" --repo "${GITHUB_REPOSITORY}" --limit 1000)
           : > "dist/${TARBALL}.sigstore.jsonl"
           n=0
           while IFS= read -r line; do

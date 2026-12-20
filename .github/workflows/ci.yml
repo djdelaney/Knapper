@@ -132,7 +132,7 @@ jobs:
           set -euo pipefail
           # Built from <Version> and HEAD rather than `version.sh --full`, so
           # the expected name never depends on the work tree's state.
-          expected="knapper-$(ops/version.sh)+g$(git rev-parse --short=7 HEAD)-linux-x64.tar.gz"
+          expected="knapper-$(ops/version.sh)+g$(git rev-parse HEAD | cut -c1-7)-linux-x64.tar.gz"
           shopt -s nullglob
           found=(artifacts/knapper-*-linux-x64.tar.gz)
           if [ "${#found[@]}" -ne 1 ] || [ "${found[0]}" != "artifacts/$expected" ]; then

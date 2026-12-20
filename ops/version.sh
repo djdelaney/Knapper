@@ -49,7 +49,12 @@ esac
 revision() {
     command -v git >/dev/null 2>&1 || return 0
     git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-    sha=$(git rev-parse --short=7 HEAD 2>/dev/null) || return 0   # no commits yet
+    sha=$(git rev-parse --verify --quiet 'HEAD^{commit}') || return 0   # no commits yet
+    # Exactly the first 7 characters, never `--short=7`: git lengthens an
+    # abbreviation that is ambiguous in THIS clone, so CI's shallow clone and
+    # a full clone of the same commit could name the same build differently,
+    # and release.yml looks the artifact up by this name.
+    sha=$(printf '%s' "$sha" | cut -c1-7)
     # `git status --porcelain` honors .gitignore, so bin/, obj/ and artifacts/
     # never make a build "dirty". Untracked files DO — an untracked .cs is
     # globbed into the compilation, so it is a real difference from the tag.
