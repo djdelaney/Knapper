@@ -356,6 +356,8 @@ Directory.Build.props <Version>          the one carrier
       → Knapper.Core.BuildInfo           the one read
         → serverInfo.version, /health, /up, `knapper version`
     → ops/publish.sh                     the artifact filename
+      → ci.yml (push to main)            artifact `knapper-linux-x64` + provenance attestation
+        → release.yml (v* tag)           GitHub Release asset — promoted, never rebuilt
 ```
 
 - **Bump with `ops/release.sh`** (`--patch` default, `--minor`, `--major`;
@@ -374,6 +376,15 @@ Directory.Build.props <Version>          the one carrier
   filename and at every runtime surface, and what
   `knapper verify --expect-version 0.2.0` refuses. Publish releases from a
   clean tagged tree.
+- **A tag publishes, it does not build.** `release.yml` attaches the tarball
+  that `ci.yml` already built and tested on main for the tagged commit, after
+  checking the tag equals `<Version>`, the commit is on main, no release of
+  that name exists, the checksum matches, and the provenance attestation
+  verifies (`ci.yml`, `refs/heads/main`, that commit, a GitHub-hosted
+  runner). CI keeps the artifact 90 days; a tag cut later than that fails
+  with a message rather than rebuilding — cut a new patch release from main.
+  Turn on **Immutable releases** in the repository settings so GitHub also
+  refuses to change a published release's assets.
 - `VersionSurfaceTests` (Core) pins the derivation and the single carrier;
   `HealthAndGuardTests.Every_surface_reports_the_same_build` pins that the
   three reporting surfaces agree. Both failure modes are otherwise silent —

@@ -89,14 +89,27 @@ code. Then, in order:
 ```sh
 ops/release.sh --minor --ship   # bump <Version> → commit → push main →
                                 # wait for CI on THAT commit → tag v0.2.0 only if green
-git checkout v0.2.0
-git status --porcelain          # MUST print nothing before publishing
-ops/publish.sh                  # → artifacts/knapper-0.2.0+g<sha>-linux-x64.tar.gz
 ```
 
-Then runbook §10: snapshot, record the running version, install, and prove the
-restart took with `knapper verify --url … --expect-version 0.2.0`.
+The tag push runs `release.yml`, which publishes GitHub Release `v0.2.0`
+carrying `knapper-0.2.0+g<sha>-linux-x64.tar.gz` and its `.sha256` — the
+tarball `ci.yml` built, tested and attested on main for that commit. Then
+runbook §10: record the running version, install, and prove the restart took
+with `knapper verify --url … --expect-version 0.2.0`. (`ops/deploy.sh` still
+builds its own artifact from a clean checkout of the tag with
+`ops/publish.sh`; consuming the release asset is the next step.)
 
+- **A release asset is PROMOTED, never rebuilt.** `release.yml` builds
+  nothing: it downloads the `knapper-linux-x64` artifact from the successful
+  push-to-main `ci.yml` run of the tagged commit and refuses unless the tag
+  equals `<Version>`, the commit is on main, the release does not already
+  exist, and the provenance attestation verifies (signed by `ci.yml`, source
+  ref `refs/heads/main`, that exact commit, GitHub-hosted runner). Two silent
+  ways to break it: a build step on the tag path (bytes nobody tested, which
+  would still carry a valid-looking attestation), or letting the
+  OIDC-minting `attest` job check out and run repository code — keep it a
+  separate job that signs the digest `build-and-test` reports. A host-side
+  installer verifies the same attestation before it installs.
 - `--patch` is the default. `--minor` for anything client-facing — a tool name
   or shape, a new error code, a config knob deployments must set. Tool names
   are a client contract; a rename is a version bump, not a refactor.
@@ -105,7 +118,7 @@ restart took with `knapper verify --url … --expect-version 0.2.0`.
 - It refuses to run with uncommitted edits to `Directory.Build.props` (so the
   bump commit carries nothing else), refuses a bump whose tag already exists,
   and `--ship` refuses to run off main.
-- **Publish from the clean tagged tree.** A dirty tree stamps the artifact and
+- **Publish from the clean tagged tree** when building by hand. A dirty tree stamps the artifact and
   the running service `.dirty`, and `--expect-version 0.2.0` refuses it — a
   build carrying uncommitted edits cannot be reproduced from the tag, so the
   tag stops describing production. Full rationale: `docs/extending.md`.

@@ -1461,6 +1461,14 @@ git checkout v<v> && git status --porcelain    # MUST print nothing
 ops/publish.sh                                 # → artifacts/knapper-<v>+g<ref>-linux-x64.tar.gz
 ```
 
+The tag push also publishes GitHub Release `v<v>` (`.github/workflows/release.yml`):
+the tarball `ci.yml` built, tested and attested on main for that commit, with
+its `.sha256`. It is the same build identity `ops/publish.sh` produces from the
+clean tag, and the one a host-side installer will fetch; check it with
+`gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz --repo djdelaney/Knapper --signer-workflow
+djdelaney/Knapper/.github/workflows/ci.yml --source-ref refs/heads/main`.
+Until `ops/deploy.sh` consumes it, the steps below still build locally.
+
 Publishing from a dirty tree stamps the artifact AND the running service
 `.dirty` — deliberately, and §10.3 refuses it. That is not pedantry: a build
 carrying uncommitted edits cannot be reproduced from the tag, so the tag stops

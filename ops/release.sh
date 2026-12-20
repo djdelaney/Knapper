@@ -155,14 +155,18 @@ fi
 deploy_note() {
     cat <<EOF
 
-Deploy (ops/ct106-runbook.md §5, upgrade path in §9):
+Pushing ${TAG} runs release.yml, which publishes GitHub Release ${TAG} with
+the tarball ci.yml built, tested and attested for that commit on main:
+
+    gh release view ${TAG}       # → knapper-${NEW_VERSION}+g<sha>-linux-x64.tar.gz (+ .sha256)
+
+Deploy (ops/ct106-runbook.md §10; ops/deploy.sh is the guided run):
 
     git checkout ${TAG} && git status --porcelain    # must print NOTHING
-    ops/publish.sh                                   # → artifacts/knapper-${NEW_VERSION}+g<sha>-linux-x64.tar.gz
-    # snapshot the CT, scp, unpack, restart, then prove the restart took:
+    ops/deploy.sh --dry-run && ops/deploy.sh         # builds via ops/publish.sh, installs, verifies
     knapper verify --url https://<host>/ --expect-version ${NEW_VERSION}
 
-Publish from the clean tagged tree: a dirty tree stamps the artifact AND the
+Build from the clean tagged tree: a dirty tree stamps the artifact AND the
 running service '.dirty', and --expect-version ${NEW_VERSION} refuses it.
 EOF
 }
