@@ -9,22 +9,32 @@
 # the same reason: a rebuild on the tag is bytes nobody tested, and a re-run
 # that rebuilds silently moves a release someone has installed.)
 #
-# What the host-side updater relies on, and therefore what this refuses:
-#   - a tag that does not equal Directory.Build.props <Version> at that commit
-#     (the asset name and every runtime surface must report the tag's version);
-#   - a tagged commit that is not on main;
+# What this refuses:
+#   - a tagged commit that is not on main (checked FIRST, with git alone,
+#     before any repository code runs or any step holds a token);
+#   - a tag that does not equal Directory.Build.props <Version> at that commit;
 #   - a release that already exists (published releases are never re-pointed —
 #     cut a new version; enable "Immutable releases" in the repository settings
 #     so GitHub enforces the same thing on the assets);
 #   - an artifact whose name, checksum or provenance attestation does not
 #     match: built by ci.yml, from this exact commit, on refs/heads/main, on a
-#     GitHub-hosted runner.
+#     GitHub-hosted runner;
+#   - a tag that moved to another commit while this ran.
 #
-# The deploy side verifies the same attestation before installing:
+# These checks keep a mistake from becoming a release. They are NOT the
+# security boundary: this file runs from the tagged commit, so they hold only
+# while v* tags can be created by the owner alone (a tag ruleset). The gate
+# that holds regardless is the host's own verification before it installs:
 #   gh attestation verify knapper-<v>+g<sha>-linux-x64.tar.gz \
+#     --bundle knapper-<v>+g<sha>-linux-x64.tar.gz.sigstore.jsonl \
 #     --repo djdelaney/Knapper \
-#     --signer-workflow djdelaney/Knapper/.github/workflows/ci.yml \
-#     --source-ref refs/heads/main --deny-self-hosted-runners
+#     --cert-identity https://github.com/djdelaney/Knapper/.github/workflows/ci.yml@refs/heads/main \
+#     --source-ref refs/heads/main --source-digest <the tag's commit> \
+#     --deny-self-hosted-runners
+# --cert-identity, never --signer-workflow: gh turns the latter into an
+# unanchored prefix match, so ci.yml-anything.yml would also pass. And
+# --source-digest is what makes it THIS release's build: every push to main is
+# signed, so without it an older vulnerable tarball verifies too.
 
 name: release
 
@@ -51,8 +61,6 @@ jobs:
       contents: write       # create the release and upload its assets
       actions: read         # find ci.yml's run for this commit, download its artifact
       attestations: read    # gh attestation verify
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,7 +71,23 @@ jobs:
       # never through an Actions expression: expressions are pasted into the
       # script as text before bash parses it, and git ref names permit " ; |
       # and command substitution. This job can write releases.
-      - name: Verify the tag matches <Version> and is on main
+      #
+      # git only, and no token: until this passes, the checked-out tree is
+      # whatever the tag points at, which is not yet known to be main's code.
+      - name: Verify the tag is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::${GITHUB_REF_NAME} points at $(git rev-parse --short=7 HEAD), which is not on main. Releases are cut from main only."
+            exit 1
+          fi
+          {
+            echo "SHA=$(git rev-parse HEAD)"
+            echo "SHORT=$(git rev-parse --short=7 HEAD)"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify the tag matches <Version>
         run: |
           set -euo pipefail
           VERSION="$(ops/version.sh)"
@@ -71,25 +95,24 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} does not match Directory.Build.props <Version>=${VERSION}. Bump with ops/release.sh and tag the bump commit."
             exit 1
           fi
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::${GITHUB_REF_NAME} points at $(git rev-parse --short=7 HEAD), which is not on main. Releases are cut from main only."
-            exit 1
-          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Refuse an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "::error::release ${GITHUB_REF_NAME} already exists. Releases are never re-pointed — cut a new version."
             exit 1
           fi
-          {
-            echo "VERSION=${VERSION}"
-            echo "SHA=$(git rev-parse HEAD)"
-            echo "SHORT=$(git rev-parse --short=7 HEAD)"
-          } >> "$GITHUB_ENV"
 
       # The successful push-to-main run of ci.yml for this exact commit is the
       # only thing that uploads `knapper-linux-x64`, so finding it IS the proof
       # the commit passed CI on main.
       - name: Find the green CI run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 120); do
@@ -107,6 +130,8 @@ jobs:
           echo "Using ci.yml run ${RUN_ID}"
 
       - name: Download and check the artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TARBALL="knapper-${VERSION}+g${SHORT}-linux-x64.tar.gz"
@@ -125,19 +150,46 @@ jobs:
           (cd dist && sha256sum --check --strict "$TARBALL.sha256")
           echo "TARBALL=${TARBALL}" >> "$GITHUB_ENV"
 
-      - name: Verify the provenance attestation
+      # The signed bundle is fetched and then verified AS A FILE, so the
+      # bundle the release ships is the one that was checked, and a host can
+      # verify against it without asking GitHub's attestation API.
+      - name: Fetch and verify the provenance attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mkdir bundle
+          (cd bundle && gh attestation download "../dist/${TARBALL}" --repo "${GITHUB_REPOSITORY}")
+          shopt -s nullglob
+          got=(bundle/*.jsonl)
+          if [ "${#got[@]}" -ne 1 ]; then
+            echo "::error::expected one attestation bundle for ${TARBALL}, got ${#got[@]}"
+            exit 1
+          fi
+          mv "${got[0]}" "dist/${TARBALL}.sigstore.jsonl"
           gh attestation verify "dist/${TARBALL}" \
+            --bundle "dist/${TARBALL}.sigstore.jsonl" \
             --repo "${GITHUB_REPOSITORY}" \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/ci.yml" \
+            --cert-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main" \
             --source-ref refs/heads/main \
             --source-digest "${SHA}" \
             --deny-self-hosted-runners
 
       - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The tag must still name the commit everything above was checked
+          # against: a tag moved meanwhile would publish these assets under a
+          # tag that describes other code. (The tag ruleset is what really
+          # stops that; this narrows the window to the create call.)
+          remote="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" "refs/tags/${GITHUB_REF_NAME}^{}" \
+                     | awk '{ sha = $1 } END { print sha }')"
+          if [ "$remote" != "$SHA" ]; then
+            echo "::error::${GITHUB_REF_NAME} now points at '${remote}', not the checked ${SHA}. Nothing is published."
+            exit 1
+          fi
           DIGEST="$(cut -d' ' -f1 "dist/${TARBALL}.sha256")"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
           cat > notes.md <<EOF
@@ -147,13 +199,16 @@ jobs:
           |---|---|
           | \`${TARBALL}\` | \`${DIGEST}\` |
 
-          Verify before installing:
+          Verify before installing (\`--source-digest\` is what makes it this
+          release's build: every push to main is signed):
 
           \`\`\`sh
           sha256sum --check ${TARBALL}.sha256
-          gh attestation verify ${TARBALL} --repo ${GITHUB_REPOSITORY} \\
-            --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/ci.yml \\
-            --source-ref refs/heads/main --deny-self-hosted-runners
+          gh attestation verify ${TARBALL} --bundle ${TARBALL}.sigstore.jsonl \\
+            --repo ${GITHUB_REPOSITORY} \\
+            --cert-identity ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main \\
+            --source-ref refs/heads/main --source-digest ${SHA} \\
+            --deny-self-hosted-runners
           \`\`\`
 
           Install and upgrade: \`ops/ct106-runbook.md\` §10.
@@ -163,4 +218,4 @@ jobs:
             --verify-tag \
             --title "Knapper ${VERSION}" \
             --notes-file notes.md \
-            "dist/${TARBALL}" "dist/${TARBALL}.sha256"
+            "dist/${TARBALL}" "dist/${TARBALL}.sha256" "dist/${TARBALL}.sigstore.jsonl"

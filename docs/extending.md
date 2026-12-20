@@ -384,7 +384,18 @@ Directory.Build.props <Version>          the one carrier
   runner). CI keeps the artifact 90 days; a tag cut later than that fails
   with a message rather than rebuilding — cut a new patch release from main.
   Turn on **Immutable releases** in the repository settings so GitHub also
-  refuses to change a published release's assets.
+  refuses to change a published release's assets. The release also carries
+  the attestation as a `.sigstore.jsonl` bundle, so a host verifies with
+  `--bundle` instead of querying GitHub's attestation API.
+- **The workflow checks are a convenience; the host's check is the gate.**
+  `release.yml` runs from the tagged commit, so anyone who can push a `v*`
+  tag chooses the code that does the checking. The repository's tag ruleset
+  (owner-only creation) is what makes its checks mean anything, and an
+  installer must not rely on them: it verifies the tarball itself with an
+  exact `--cert-identity`, `--source-digest` of the tag's commit, and
+  `--deny-self-hosted-runners` (runbook §10), and refuses a version that is
+  not newer than the installed one. Without `--source-digest` every main
+  build ever signed passes, which is a downgrade path.
 - `VersionSurfaceTests` (Core) pins the derivation and the single carrier;
   `HealthAndGuardTests.Every_surface_reports_the_same_build` pins that the
   three reporting surfaces agree. Both failure modes are otherwise silent —

@@ -111,17 +111,15 @@ jobs:
       - name: Publish (artifact manifest gate)
         run: ops/publish.sh
 
-      - name: Test
-        env:
-          KNAPPER_REQUIRE_PERMISSION_DENIAL: '1'
-        run: dotnet test Knapper.slnx --configuration Release --no-build
-
       # ── The release artifact (push to main only) ─────────────────────────
-      # The tarball "Publish" built above is the one a v* tag releases
-      # (release.yml): a tag builds NOTHING, it promotes these bytes. So it is
-      # kept only from a run that got here — every test above passed against
-      # the same commit — and only from main, the one branch a release can be
-      # cut from. A PR run builds the same file and discards it.
+      # The tarball "Publish" just built is the one a v* tag releases
+      # (release.yml): a tag builds NOTHING, it promotes these bytes. It is
+      # hashed HERE, the moment it exists and before any test runs: the suite
+      # executes in this same workspace, so a digest taken afterwards would
+      # sign whatever the tests left in artifacts/. It is kept only from a run
+      # whose tests then all pass (the re-check and upload come after Test)
+      # and only from main, the one branch a release can be cut from. A PR
+      # run builds the same file and discards it.
       #
       # The name is checked rather than trusted: a ".dirty" build, or more than
       # one tarball, means this run did not build exactly the committed tree,
@@ -132,9 +130,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
-          # Built from <Version> and HEAD, not from `version.sh --full`: the
-          # test run above may leave untracked files, which would make a fresh
-          # --full read ".dirty" about a tarball that was built clean.
+          # Built from <Version> and HEAD rather than `version.sh --full`, so
+          # the expected name never depends on the work tree's state.
           expected="knapper-$(ops/version.sh)+g$(git rev-parse --short=7 HEAD)-linux-x64.tar.gz"
           shopt -s nullglob
           found=(artifacts/knapper-*-linux-x64.tar.gz)
@@ -143,12 +140,34 @@ jobs:
             echo "::error::expected exactly artifacts/$expected, found: ${found[*]:-nothing}"
             exit 1
           fi
-          (cd artifacts && sha256sum "$expected" > "$expected.sha256")
+          digest="$(sha256sum "artifacts/$expected" | cut -d' ' -f1)"
           {
             echo "tarball=$expected"
-            echo "sha256=$(cut -d' ' -f1 "artifacts/$expected.sha256")"
+            echo "sha256=$digest"
           } >> "$GITHUB_OUTPUT"
-          cat "artifacts/$expected.sha256"
+          echo "$digest  $expected"
+
+      - name: Test
+        env:
+          KNAPPER_REQUIRE_PERMISSION_DENIAL: '1'
+        run: dotnet test Knapper.slnx --configuration Release --no-build
+
+      # The step output recorded before the tests is the authority; the file
+      # on disk must still match it, and the .sha256 beside it is written from
+      # that output, never from the tree.
+      - name: Re-check the release artifact after the tests
+        if: steps.stage.outcome == 'success'
+        env:
+          TARBALL: ${{ steps.stage.outputs.tarball }}
+          SHA256: ${{ steps.stage.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          now="$(sha256sum "artifacts/$TARBALL" | cut -d' ' -f1)"
+          if [ "$now" != "$SHA256" ]; then
+            echo "::error::artifacts/$TARBALL changed while the tests ran ($SHA256 -> $now); refusing to keep it"
+            exit 1
+          fi
+          echo "$SHA256  $TARBALL" > "artifacts/$TARBALL.sha256"
 
       # 90 days is GitHub's ceiling for a public repository. release.yml needs
       # this only between the push and the tag — minutes, with release.sh
@@ -169,7 +188,8 @@ jobs:
   # Signs a SLSA build-provenance attestation for the tarball: "this sha256 was
   # built by ci.yml, from this commit, on refs/heads/main, on a GitHub-hosted
   # runner". release.yml refuses to publish anything that does not carry one,
-  # and a host can check the same statement offline before it installs.
+  # attaches the signed bundle to the release, and a host checks the same
+  # statement before it installs.
   #
   # A SEPARATE job so the OIDC-minting permission never sits in a job that runs
   # repository code: build-and-test executes the whole test suite, and on a

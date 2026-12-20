@@ -158,7 +158,7 @@ deploy_note() {
 Pushing ${TAG} runs release.yml, which publishes GitHub Release ${TAG} with
 the tarball ci.yml built, tested and attested for that commit on main:
 
-    gh release view ${TAG}       # → knapper-${NEW_VERSION}+g<sha>-linux-x64.tar.gz (+ .sha256)
+    gh release view ${TAG}       # → knapper-${NEW_VERSION}+g<sha>-linux-x64.tar.gz (+ .sha256, .sigstore.jsonl)
 
 Deploy (ops/ct106-runbook.md §10; ops/deploy.sh is the guided run):
 

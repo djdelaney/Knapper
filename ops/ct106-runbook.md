@@ -1462,11 +1462,28 @@ ops/publish.sh                                 # → artifacts/knapper-<v>+g<ref
 ```
 
 The tag push also publishes GitHub Release `v<v>` (`.github/workflows/release.yml`):
-the tarball `ci.yml` built, tested and attested on main for that commit, with
-its `.sha256`. It is the same build identity `ops/publish.sh` produces from the
-clean tag, and the one a host-side installer will fetch; check it with
-`gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz --repo djdelaney/Knapper --signer-workflow
-djdelaney/Knapper/.github/workflows/ci.yml --source-ref refs/heads/main`.
+the tarball `ci.yml` built, tested and attested on main for that commit, its
+`.sha256`, and the signed attestation bundle `.sigstore.jsonl`. It is the same
+build identity `ops/publish.sh` produces from the clean tag, and the one a
+host-side installer will fetch. Check it from a checkout that has the tag:
+
+```sh
+gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz \
+  --bundle knapper-<v>+g<ref>-linux-x64.tar.gz.sigstore.jsonl \
+  --repo djdelaney/Knapper \
+  --cert-identity https://github.com/djdelaney/Knapper/.github/workflows/ci.yml@refs/heads/main \
+  --source-ref refs/heads/main --source-digest "$(git rev-list -n 1 v<v>)" \
+  --deny-self-hosted-runners
+```
+
+Each flag is load-bearing. `--cert-identity` takes the exact workflow URL
+(`--signer-workflow` is matched as a prefix, so `ci.yml-anything.yml` would
+pass). `--source-digest` binds it to THIS release's commit: every push to main
+is signed, so without it an older, vulnerable tarball verifies just as well.
+`--deny-self-hosted-runners` refuses a build from a runner outside GitHub's.
+This check, not `release.yml`'s own, is the gate: the workflow runs from the
+tagged commit, so its checks hold only while the owner alone can create `v*`
+tags.
 Until `ops/deploy.sh` consumes it, the steps below still build locally.
 
 Publishing from a dirty tree stamps the artifact AND the running service

@@ -108,8 +108,15 @@ builds its own artifact from a clean checkout of the tag with
   ways to break it: a build step on the tag path (bytes nobody tested, which
   would still carry a valid-looking attestation), or letting the
   OIDC-minting `attest` job check out and run repository code — keep it a
-  separate job that signs the digest `build-and-test` reports. A host-side
-  installer verifies the same attestation before it installs.
+  separate job that signs the digest `build-and-test` reports, a digest
+  taken BEFORE the tests run in that workspace and re-checked after. The
+  workflow's checks run from the tagged commit, so they hold only while the
+  owner alone can create `v*` tags; the real gate is the host's own `gh
+  attestation verify`, and it is silently weak without two flags:
+  `--cert-identity` with the exact workflow URL (`--signer-workflow` is a
+  PREFIX match in gh) and `--source-digest` of the tag's commit (every push
+  to main is signed, so without it any older tarball verifies — a downgrade
+  that passes). Runbook §10 has the command.
 - `--patch` is the default. `--minor` for anything client-facing — a tool name
   or shape, a new error code, a config knob deployments must set. Tool names
   are a client contract; a rename is a version bump, not a refactor.
