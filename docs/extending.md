@@ -356,6 +356,8 @@ Directory.Build.props <Version>          the one carrier
       → Knapper.Core.BuildInfo           the one read
         → serverInfo.version, /health, /up, `knapper version`
     → ops/publish.sh                     the artifact filename
+      → ci.yml (push to main)            artifact `knapper-linux-x64` + provenance attestation
+        → release.yml (v* tag)           GitHub Release asset — promoted, never rebuilt
 ```
 
 - **Bump with `ops/release.sh`** (`--patch` default, `--minor`, `--major`;
@@ -374,6 +376,39 @@ Directory.Build.props <Version>          the one carrier
   filename and at every runtime surface, and what
   `knapper verify --expect-version 0.2.0` refuses. Publish releases from a
   clean tagged tree.
+- **A tag publishes, it does not build.** `release.yml` attaches the tarball
+  that `ci.yml` already built and tested on main for the tagged commit, after
+  checking the tag equals `<Version>`, the commit is on main, no release of
+  that name exists, the checksum matches, and the provenance attestation
+  verifies (`ci.yml`, `refs/heads/main`, that commit, a GitHub-hosted
+  runner). CI keeps the artifact 90 days; a tag cut later than that fails
+  with a message rather than rebuilding — cut a new patch release from main.
+  Turn on **Immutable releases** in the repository settings so GitHub also
+  refuses to change a published release's assets. The release also carries
+  the attestation as a `.sigstore.jsonl` bundle, so a host verifies with
+  `--bundle` instead of querying GitHub's attestation API.
+- **The workflow checks are a convenience; the host's check is the gate.**
+  `release.yml` runs from the tagged commit, so anyone who can push a `v*`
+  tag chooses the code that does the checking. The repository's tag ruleset
+  (owner-only creation) is what makes its checks mean anything, and an
+  installer must not rely on them: it verifies the tarball itself with an
+  exact `--cert-identity`, `--source-digest` of the tag's commit, and
+  `--deny-self-hosted-runners` (runbook §10), and refuses a version that is
+  not newer than the installed one. Without `--source-digest` every main
+  build ever signed passes, which is a downgrade path.
+- **What the (future) unattended updater must hold to**, because GitHub
+  Releases, their "latest" flag and any non-`v` tag can be created by
+  anything with `contents: write` (a branch workflow can grant itself that,
+  whatever the repository's default token setting):
+  select only tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$`, never "the latest
+  release"; take the tag's commit from git (`git rev-parse --verify
+  "refs/tags/vX.Y.Z^{commit}"` — fully qualified, because a bare `vX.Y.Z`
+  can resolve to a local branch of that name) or the API, never from release
+  notes or the asset name (which carries only 7 hex digits); require the
+  asset name to be exactly `knapper-<tag version>+g<commit[0:7]>-linux-x64.tar.gz`;
+  resolve the commit before verifying and refuse an empty one (gh skips an
+  empty `--source-digest`); and refuse a version not newer than the
+  installed one, judged from the tag it verified.
 - `VersionSurfaceTests` (Core) pins the derivation and the single carrier;
   `HealthAndGuardTests.Every_surface_reports_the_same_build` pins that the
   three reporting surfaces agree. Both failure modes are otherwise silent —

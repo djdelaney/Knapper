@@ -1457,9 +1457,46 @@ it plus the git revision, and the service reports that string at
 ops/release.sh --patch          # or --minor for a tool-surface or config change
 # push to main, wait for green CI, then run the printed tag commands
 #   (or: ops/release.sh --patch --ship, which does that and tags only on green)
-git checkout v<v> && git status --porcelain    # MUST print nothing
+git checkout --detach "refs/tags/v<v>" && git status --porcelain   # MUST print nothing
 ops/publish.sh                                 # → artifacts/knapper-<v>+g<ref>-linux-x64.tar.gz
 ```
+
+The tag push also publishes GitHub Release `v<v>` (`.github/workflows/release.yml`):
+the tarball `ci.yml` built, tested and attested on main for that commit, its
+`.sha256`, and the signed attestation bundle `.sigstore.jsonl`. It is the same
+build identity `ops/publish.sh` produces from the clean tag, and the one a
+host-side installer will fetch. Check it from a checkout that has the tag:
+
+```sh
+commit="$(git rev-parse --verify --quiet "refs/tags/v<v>^{commit}")"
+if [ "${#commit}" = 40 ]; then
+  gh attestation verify knapper-<v>+g<ref>-linux-x64.tar.gz \
+    --bundle knapper-<v>+g<ref>-linux-x64.tar.gz.sigstore.jsonl \
+    --repo djdelaney/Knapper \
+    --cert-identity https://github.com/djdelaney/Knapper/.github/workflows/ci.yml@refs/heads/main \
+    --source-ref refs/heads/main --source-digest "$commit" \
+    --deny-self-hosted-runners
+else
+  echo "STOP: no tag v<v> in this checkout (git fetch --tags)"; false
+fi
+```
+
+The commit is resolved FIRST and the verify runs only when it was found: gh
+skips the digest check when `--source-digest` is empty, so a missing tag
+would otherwise quietly verify any main build ever signed. The ref is spelled
+`refs/tags/…` because a bare `v<v>` resolves to a local BRANCH of that name
+if one exists — and a bare `git checkout v<v>` creates exactly that branch when the
+tag was never fetched but a remote branch of that name was.
+
+Each flag is load-bearing. `--cert-identity` takes the exact workflow URL
+(`--signer-workflow` is matched as a prefix, so `ci.yml-anything.yml` would
+pass). `--source-digest` binds it to THIS release's commit: every push to main
+is signed, so without it an older, vulnerable tarball verifies just as well.
+`--deny-self-hosted-runners` refuses a build from a runner outside GitHub's. (`--source-ref` alone would not pin the branch: gh compares it case-insensitively. The exact `--cert-identity` is what does.)
+This check, not `release.yml`'s own, is the gate: the workflow runs from the
+tagged commit, so its checks hold only while the owner alone can create `v*`
+tags.
+Until `ops/deploy.sh` consumes it, the steps below still build locally.
 
 Publishing from a dirty tree stamps the artifact AND the running service
 `.dirty` — deliberately, and §10.3 refuses it. That is not pedantry: a build

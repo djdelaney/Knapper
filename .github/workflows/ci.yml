@@ -15,6 +15,11 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    # Set only on a push to main, by "Stage the release artifact" below; empty
+    # everywhere else, which is what keeps the attest job from running.
+    outputs:
+      tarball: ${{ steps.stage.outputs.tarball }}
+      sha256: ${{ steps.stage.outputs.sha256 }}
 
     steps:
       # Actions are pinned to a COMMIT, not a tag: a tag can be moved to new
@@ -106,7 +111,100 @@ jobs:
       - name: Publish (artifact manifest gate)
         run: ops/publish.sh
 
+      # ── The release artifact (push to main only) ─────────────────────────
+      # The tarball "Publish" just built is the one a v* tag releases
+      # (release.yml): a tag builds NOTHING, it promotes these bytes. It is
+      # hashed HERE, the moment it exists and before any test runs: the suite
+      # executes in this same workspace, so a digest taken afterwards would
+      # sign whatever the tests left in artifacts/. It is kept only from a run
+      # whose tests then all pass (the re-check and upload come after Test)
+      # and only from main, the one branch a release can be cut from. A PR
+      # run builds the same file and discards it.
+      #
+      # The name is checked rather than trusted: a ".dirty" build, or more than
+      # one tarball, means this run did not build exactly the committed tree,
+      # and an artifact that cannot be reproduced from its tag must not become
+      # one a tag can point at.
+      - name: Stage the release artifact
+        id: stage
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          # Built from <Version> and HEAD rather than `version.sh --full`, so
+          # the expected name never depends on the work tree's state.
+          expected="knapper-$(ops/version.sh)+g$(git rev-parse HEAD | cut -c1-7)-linux-x64.tar.gz"
+          shopt -s nullglob
+          found=(artifacts/knapper-*-linux-x64.tar.gz)
+          if [ "${#found[@]}" -ne 1 ] || [ "${found[0]}" != "artifacts/$expected" ]; then
+            # A ".dirty" tarball lands here too: it cannot equal $expected.
+            echo "::error::expected exactly artifacts/$expected, found: ${found[*]:-nothing}"
+            exit 1
+          fi
+          digest="$(sha256sum "artifacts/$expected" | cut -d' ' -f1)"
+          {
+            echo "tarball=$expected"
+            echo "sha256=$digest"
+          } >> "$GITHUB_OUTPUT"
+          echo "$digest  $expected"
+
       - name: Test
         env:
           KNAPPER_REQUIRE_PERMISSION_DENIAL: '1'
         run: dotnet test Knapper.slnx --configuration Release --no-build
+
+      # The step output recorded before the tests is the authority; the file
+      # on disk must still match it, and the .sha256 beside it is written from
+      # that output, never from the tree.
+      - name: Re-check the release artifact after the tests
+        if: steps.stage.outcome == 'success'
+        env:
+          TARBALL: ${{ steps.stage.outputs.tarball }}
+          SHA256: ${{ steps.stage.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          now="$(sha256sum "artifacts/$TARBALL" | cut -d' ' -f1)"
+          if [ "$now" != "$SHA256" ]; then
+            echo "::error::artifacts/$TARBALL changed while the tests ran ($SHA256 -> $now); refusing to keep it"
+            exit 1
+          fi
+          echo "$SHA256  $TARBALL" > "artifacts/$TARBALL.sha256"
+
+      # 90 days is GitHub's ceiling for a public repository. release.yml needs
+      # this only between the push and the tag — minutes, with release.sh
+      # --ship — so an expired artifact means a tag cut long after the fact,
+      # and release.yml says so instead of rebuilding.
+      - name: Upload the release artifact
+        if: steps.stage.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: knapper-linux-x64
+          path: |
+            artifacts/${{ steps.stage.outputs.tarball }}
+            artifacts/${{ steps.stage.outputs.tarball }}.sha256
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0   # already gzip
+
+  # Signs a SLSA build-provenance attestation for the tarball: "this sha256 was
+  # built by ci.yml, from this commit, on refs/heads/main, on a GitHub-hosted
+  # runner". release.yml refuses to publish anything that does not carry one,
+  # attaches the signed bundle to the release, and a host checks the same
+  # statement before it installs.
+  #
+  # A SEPARATE job so the OIDC-minting permission never sits in a job that runs
+  # repository code: build-and-test executes the whole test suite, and on a
+  # same-repo PR that is a branch's code. This job runs no checkout and no repo
+  # code — it signs the digest build-and-test reported, by name.
+  attest:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-and-test.outputs.sha256 != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write       # the Sigstore signing certificate
+      attestations: write   # store the attestation on the repository
+    steps:
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.build-and-test.outputs.tarball }}
+          subject-digest: sha256:${{ needs.build-and-test.outputs.sha256 }}
