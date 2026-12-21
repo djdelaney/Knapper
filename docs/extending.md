@@ -367,6 +367,16 @@ Directory.Build.props <Version>          the one carrier
 - **`--minor` for any client-facing contract change**: a tool name or shape, a
   new error code, a config knob deployments must set. Tool names are a client
   contract — a rename is a version bump, not a refactor.
+- **`--minor` also for anything a host cannot take unattended.** A patch
+  release is the kind an unattended updater installs: new binaries, nothing
+  else. A change under `ops/systemd/`, `ops/logrotate/` or `ops/monitor/`
+  (comment-only changes count — the installed copy in `/etc`, or on the
+  Proxmox host, is not touched by extracting a release) or a raised ripgrep
+  floor needs a person, so it needs a minor. `ops/release-rule.sh` enforces
+  this by comparing against the previous release tag; `ops/release.sh` runs it
+  before bumping and `release.yml` runs it again on the tag. Before it
+  existed, 6 of the first 21 patch releases broke the rule — five changed a
+  unit file (four of them only its comments) and one changed the monitor.
 - **Read the version through `BuildInfo`, never `Assembly.GetName().Version`.**
   That is `AssemblyVersion`: four numeric parts, so it silently drops the
   revision and any prerelease suffix and reports an off-tag build as the

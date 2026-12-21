@@ -120,6 +120,20 @@ builds its own artifact from a clean checkout of the tag with
 - `--patch` is the default. `--minor` for anything client-facing — a tool name
   or shape, a new error code, a config knob deployments must set. Tool names
   are a client contract; a rename is a version bump, not a refactor.
+- **A patch release is one a host can take unattended**, so it may not change
+  what a person installs by hand: anything under `ops/systemd/`,
+  `ops/logrotate/` or `ops/monitor/` — a comment included, because extracting
+  a release never writes `/etc` and the installed copy then differs from the
+  shipped one — or a raised `RipgrepVersion.MinimumMajor`. Those need
+  `--minor`. `ops/release-rule.sh` checks it and both release paths run it:
+  `release.sh` before the bump is written, `release.yml` on the tagged commit.
+  It is a byte comparison against the nearest earlier `v*` tag and it fails
+  closed (no earlier tag, or a floor constant it can no longer read, is a
+  refusal). Do not teach it to ignore comments: every consumer would need the
+  same normalising, and `/etc` would drift from what ships with nothing
+  reporting it. It cannot see the other reasons for a minor (a tool-surface
+  change, a required config knob, a changed persisted format outside the
+  vault) — those are still yours to call.
 - Without `--ship` it bumps and commits only, then prints the `git tag`/`git
   push` commands to run once CI is green. Never tag a commit CI has not passed.
 - It refuses to run with uncommitted edits to `Directory.Build.props` (so the

@@ -13,6 +13,9 @@
 #   - a tagged commit that is not on main (checked FIRST, with git alone,
 #     before any repository code runs or any step holds a token);
 #   - a tag that does not equal Directory.Build.props <Version> at that commit;
+#   - a patch release (x.y.Z, Z > 0) that changes ops/systemd, ops/logrotate,
+#     ops/monitor or raises the ripgrep floor since the previous release:
+#     those need a person, so they need a minor;
 #   - a release that already exists (published releases are never re-pointed —
 #     cut a new version; enable "Immutable releases" in the repository settings
 #     so GitHub enforces the same thing on the assets);
@@ -102,6 +105,17 @@ jobs:
             exit 1
           fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      # A patch release is one a host installs unattended, so it may not
+      # change a unit, the logrotate file, the monitor or the ripgrep floor
+      # (ops/release-rule.sh has the reasons). release.sh checks this before
+      # it bumps; this holds a tag cut by hand to the same rule. It needs the
+      # earlier tags, which fetch-depth: 0 brings — and refuses if it cannot
+      # find one, so a checkout that stopped fetching tags fails loudly.
+      - name: Verify a patch release changes nothing a host installs by hand
+        run: |
+          set -euo pipefail
+          ops/release-rule.sh "${VERSION}" HEAD
 
       - name: Refuse an existing release
         env:
