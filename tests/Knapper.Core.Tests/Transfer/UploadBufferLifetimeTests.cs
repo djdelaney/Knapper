@@ -86,7 +86,16 @@ public sealed class UploadBufferLifetimeTests : IDisposable
         Directory.CreateDirectory(_v.Absolute("Photos"));
         var service = Service();
         var (id, _) = Stage(service, "Photos/a.bin", 16);
-        AtomicFile.BeforeCreateLinkTestHook = path => File.WriteAllText(path, "sync got here first");
+        // Filtered on THIS vault's path: the hook is static and other test
+        // classes create files in parallel. Unfiltered, it planted this file
+        // at whatever path they were creating and failed them with
+        // AlreadyExists (seen in CI as GitCommitJob.Init's .gitignore).
+        var target = _v.Resolver.Resolve("Photos/a.bin").Absolute;
+        AtomicFile.BeforeCreateLinkTestHook = path =>
+        {
+            if (path == target)
+                File.WriteAllText(path, "sync got here first");
+        };
 
         var item = service.Commit(Owner, [id], AuditContext.None).Items.Single();
 
