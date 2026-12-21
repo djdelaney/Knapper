@@ -721,6 +721,15 @@ and still without a write.
    tunnel config: Knapper's local-caller exemption is loopback peer AND
    loopback Host, and rewriting tunneled requests to `localhost` would
    dress them up as same-box callers.
+   **Decide how `cloudflared` gets upgraded, because no Knapper release does
+   it.** Either by hand, on a schedule somebody owns, or unattended: add the
+   repository's origin to the host's `Unattended-Upgrade::Origins-Pattern`
+   (read the `o=` and `l=` values from `apt-cache policy`). Unattended needs
+   one more piece: the package replaces the binary and does NOT restart the
+   unit, so the old one keeps serving. Restart it from an apt
+   `DPkg::Post-Invoke` hook when `/proc/` + the unit's MainPID + `/exe` reads
+   `(deleted)`. `ops/deploy.sh` reports the tunnel's version against the apt
+   candidate on every run under either policy.
    The route is live before any Access app exists, and that is safe ONLY
    because the origin does not yet allow the public hostname: until §6.3 the
    rebinding guard answers every tunneled request 403. That is also why the
