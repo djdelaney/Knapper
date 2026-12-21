@@ -1478,14 +1478,16 @@ ops/release.sh --patch          # or --minor for a tool-surface or config change
 # push to main, wait for green CI, then run the printed tag commands
 #   (or: ops/release.sh --patch --ship, which does that and tags only on green)
 git checkout --detach "refs/tags/v<v>" && git status --porcelain   # MUST print nothing
-ops/publish.sh                                 # → artifacts/knapper-<v>+g<ref>-linux-x64.tar.gz
 ```
 
 The tag push also publishes GitHub Release `v<v>` (`.github/workflows/release.yml`):
 the tarball `ci.yml` built, tested and attested on main for that commit, its
-`.sha256`, and the signed attestation bundle `.sigstore.jsonl`. It is the same
-build identity `ops/publish.sh` produces from the clean tag, and the one a
-host-side installer will fetch. Check it from a checkout that has the tag:
+`.sha256`, and the signed attestation bundle `.sigstore.jsonl`. **That asset is
+what gets installed** — by `ops/deploy.sh`, and by a host-side installer. It is
+the build CI tested; a workstation build of the same tag is a different binary
+that nothing tested. `ops/deploy.sh` fetches it and runs the check below
+itself (its §3), refusing to copy anything that fails; by hand, from a
+checkout that has the tag:
 
 ```sh
 commit="$(git rev-parse --verify --quiet "refs/tags/v<v>^{commit}")"
@@ -1516,7 +1518,9 @@ is signed, so without it an older, vulnerable tarball verifies just as well.
 This check, not `release.yml`'s own, is the gate: the workflow runs from the
 tagged commit, so its checks hold only while the owner alone can create `v*`
 tags.
-Until `ops/deploy.sh` consumes it, the steps below still build locally.
+`ops/deploy.sh --build-local` builds with `ops/publish.sh` instead, for a host
+that cannot reach the release or a build that was never released; it says in
+the log that nothing checked who built the artifact.
 
 Publishing from a dirty tree stamps the artifact AND the running service
 `.dirty` — deliberately, and §10.3 refuses it. That is not pedantry: a build
@@ -1532,7 +1536,8 @@ tarball retention — stopping at every human decision. Its site values (service
 host, public URL, monitor host, required knobs) live in the operator's
 `~/.config/knapper/deploy.env`, copied from `ops/deploy.env.example`; the script
 itself carries none, and `tests/shell/test_deploy.sh` keeps it that way. Run
-`ops/deploy.sh --dry-run` first. One deliberate difference from §10.1: it takes
+`ops/deploy.sh --dry-run` first — it fetches and verifies the release too, so
+the dry run names exactly what would be installed. One deliberate difference from §10.1: it takes
 NO snapshot — rollback is the retained tarball (§10.4), or rolling forward from
 a tag. The manual steps below remain the reference for what each gate proves.
 
