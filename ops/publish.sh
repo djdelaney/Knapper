@@ -55,6 +55,10 @@ chmod +x "$STAGE/ops/check-installed.sh"
 # service. It reads the host's /etc and /proc, so it travels too.
 cp ops/site-conf.sh "$STAGE/ops/"
 chmod +x "$STAGE/ops/site-conf.sh"
+# Moves <base>/current between unpacked releases — the switch and the
+# rollback. It runs on the host, from the release it ships in.
+cp ops/activate-release.sh "$STAGE/ops/"
+chmod +x "$STAGE/ops/activate-release.sh"
 # Reads THIS unit's journal, so it has to travel with the deployment for the
 # same reason check-installed.sh does. The journal is the only continuous
 # telemetry covering every client surface, and the only record of cloud
@@ -91,6 +95,7 @@ for required in \
     ./ops/sync-heartbeat.sh \
     ./ops/check-installed.sh \
     ./ops/site-conf.sh \
+    ./ops/activate-release.sh \
     ./ops/call-economics.sh \
     ./ops/logrotate/knapper-sync-log \
     ./ops/systemd/knapper.service \

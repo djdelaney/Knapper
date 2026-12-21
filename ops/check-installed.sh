@@ -2,7 +2,7 @@
 # Does /etc still match what shipped? Runs INSIDE CT 106, from the unpacked
 # artifact:
 #
-#   pct exec 106 -- sh /opt/knapper/ops/check-installed.sh
+#   pct exec 106 -- sh /opt/knapper/current/ops/check-installed.sh
 #
 # The deploy-time twin of publish.sh's coverage gate. That gate closed one half
 # of this failure class at BUILD time — a file in the repo that never reaches
@@ -62,7 +62,11 @@
 # warning exists to prevent.
 set -u
 
-ROOT=/opt/knapper
+# The release this copy of the script belongs to: it ships in <root>/ops/, and
+# what it compares /etc against is the tree beside it. Derived, so the same
+# file answers for /opt/knapper/current, for a release staged but not yet
+# active (/opt/knapper/releases/<version>), and for an in-place install.
+ROOT=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
 SYSTEMD_DIR=/etc/systemd/system
 LOGROTATE_DIR=/etc/logrotate.d
 

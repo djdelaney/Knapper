@@ -10,8 +10,8 @@ Wants=network-online.target
 Type=simple
 User=knapper
 Group=knapper
-WorkingDirectory=/opt/knapper/mcp
-ExecStart=/opt/knapper/mcp/Knapper.Mcp
+WorkingDirectory=/opt/knapper/current/mcp
+ExecStart=/opt/knapper/current/mcp/Knapper.Mcp
 Restart=on-failure
 RestartSec=5
 

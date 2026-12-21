@@ -451,21 +451,27 @@ is the cheapest way to confirm the configuration still says what you think.
 # On the dev box: ops/publish.sh, then
 #   scp artifacts/knapper-<v>+g<ref>-linux-x64.tar.gz root@<ct-address>:/opt/knapper/
 #
-# ⛔ /opt/knapper, NOT /tmp. The location is load-bearing and the failure is
-# silent: §10.4's rollback reads /opt/knapper/*.tar.gz, and /tmp is cleared on
-# boot — so extracting from /tmp works perfectly, and a reboot between now and
-# the first upgrade removes the only two-minute rollback path, with nothing
-# complaining until the moment it is needed. §9's checklist re-asserts that the
-# tarball is still there for exactly this reason.
-tar -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /opt/knapper
-cp /opt/knapper/ops/systemd/*.{service,timer} /etc/systemd/system/
+# ⛔ /opt/knapper, NOT /tmp. /tmp is RAM-backed on the CT and cleared on boot;
+# the retained tarball is what a release directory is rebuilt from if it is
+# ever in doubt, and §9's checklist re-asserts that it is still there.
+#
+# THE LAYOUT (§10 explains why): one directory per release, and a link the
+# units run from.
+#   /opt/knapper/releases/<v>+g<ref>/{cli,mcp,ops}   never written to after unpacking
+#   /opt/knapper/current -> releases/<v>+g<ref>      what every unit names
+# --no-same-owner: the archive records the build machine's uid, which on this
+# host belongs to nobody now and may belong to somebody later.
+mkdir -p /opt/knapper/releases/<v>+g<ref>
+tar --no-same-owner -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /opt/knapper/releases/<v>+g<ref>
+sh /opt/knapper/releases/<v>+g<ref>/ops/activate-release.sh <v>+g<ref>   # creates the link; restarts nothing
+cp /opt/knapper/current/ops/systemd/*.{service,timer} /etc/systemd/system/
 # ob's sync.log has no rotation of its own and the heartbeat reads it.
 # copytruncate is mandatory (ob holds the fd) — see §4.
-cp /opt/knapper/ops/logrotate/knapper-sync-log /etc/logrotate.d/
+cp /opt/knapper/current/ops/logrotate/knapper-sync-log /etc/logrotate.d/
 logrotate --debug /etc/logrotate.d/knapper-sync-log   # parses? names the real log?
 # The unit stays EXACTLY as shipped. This deployment's values go in the drop-in:
 mkdir -p /etc/systemd/system/knapper.service.d
-cp /opt/knapper/ops/systemd/knapper.service.d/site.conf.example \
+cp /opt/knapper/current/ops/systemd/knapper.service.d/site.conf.example \
    /etc/systemd/system/knapper.service.d/site.conf
 $EDITOR /etc/systemd/system/knapper.service.d/site.conf   # the values listed above
 systemctl daemon-reload
@@ -504,9 +510,9 @@ PID=$(systemctl show knapper.service -p MainPID --value)
 if [ "${PID:-0}" -gt 0 ] && tr '\0' '\n' < "/proc/$PID/environ" | grep -q '^Vault__RootPath='; then
     tr '\0' '\n' < "/proc/$PID/environ" | grep -E '^(Vault|Sync|Mcp|Conventions)__'  # eyeball it once: is this the config you meant?
     xargs -0 -a "/proc/$PID/environ" sh -c \
-        'exec runuser -u knapper -- env -i "$@" /opt/knapper/cli/knapper doctor' sh &&  # must be all-ok
+        'exec runuser -u knapper -- env -i "$@" /opt/knapper/current/cli/knapper doctor' sh &&  # must be all-ok
     curl -s 127.0.0.1:3535/health | jq .status &&                                         # "ok"
-    runuser -u knapper -- /opt/knapper/cli/knapper verify --url http://127.0.0.1:3535/
+    runuser -u knapper -- /opt/knapper/current/cli/knapper verify --url http://127.0.0.1:3535/
 else
     echo "REFUSING: knapper.service is not running with a usable environment (MainPID=${PID:-?})." \
          "Fix this before continuing; nothing below proves anything without it." >&2
@@ -1000,13 +1006,13 @@ esac
 # needs to find, and the PATH this inherits is the operator's, not the unit's.
 # shellcheck disable=SC2086
 runuser -u knapper -- env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
-    $CLI_ENV /opt/knapper/cli/knapper git-init
+    $CLI_ENV /opt/knapper/current/cli/knapper git-init
 # Seed the monitor's freshness stamp with one commit BY HAND, then start the
 # timer. In that order: `knapper commit` fails on a vault with no .git, and
 # §8's staleness alert is undefined until the stamp exists at all.
 # shellcheck disable=SC2086
 runuser -u knapper -- env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
-    $CLI_ENV /opt/knapper/cli/knapper commit
+    $CLI_ENV /opt/knapper/current/cli/knapper commit
 systemctl enable --now knapper-commit.timer
 ```
 
@@ -1022,7 +1028,7 @@ call per `Vault__ArchivedPrefixes` entry with that prefix as `pathPrefix`
 # commit it recorded and the per-check counts it accepted.
 # shellcheck disable=SC2086
 runuser -u knapper -- env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
-    $CLI_ENV /opt/knapper/cli/knapper lint --accept
+    $CLI_ENV /opt/knapper/current/cli/knapper lint --accept
 ```
 
 Verify: `knapper status` prints `lint: baseline <ref> accepted …`, `knapper
@@ -1070,12 +1076,15 @@ carries.
   principle §8 applies to alerts: an unexercised recovery path is not a
   trusted one, and this one would otherwise first run during an incident. On
   a first deployment there is no previous release to roll back TO, so be
-  honest about what this proves: keep the shipped tarball on the CT, extract
-  that same artifact over `/opt/knapper`, `systemctl restart knapper`,
-  confirm `knapper verify --url` still passes, and note how long the whole
-  thing took. It proves the artifact is on disk and readable, that extraction
-  does not break ownership or modes, and that the service comes back — which
-  is most of what fails during a real rollback.
+  honest about what this proves: unpack the shipped tarball a second time
+  into a scratch release directory beside the real one (same version, a
+  different directory name is not possible — so rehearse the two halves
+  instead): `sh /opt/knapper/current/ops/activate-release.sh --show` names
+  what is active, re-running it with the active version is a no-op that says
+  so, `systemctl restart knapper` brings the service back, and `knapper verify
+  --url` still passes. Note how long it took. The real round trip — activate
+  the new release, `--previous`, restart, verify — is exercised on the first
+  upgrade, and §10.4 says to do it then.
 
   What it cannot prove is a VERSION downgrade, because there is no earlier
   version yet. That belongs to the first real upgrade, and §10 is now the
@@ -1545,7 +1554,7 @@ a tag. The manual steps below remain the reference for what each gate proves.
 
 ```sh
 pct snapshot 106 pre-upgrade-<term>            # §7's rule: pct takes the VMID
-pct exec 106 -- /opt/knapper/cli/knapper version   # RECORD this — the rollback target
+pct exec 106 -- /opt/knapper/current/cli/knapper version   # RECORD this — the rollback target
 # ⛔ `sh -c` is load-bearing on any line with a glob. `pct exec` runs the
 # command with NO shell in the container, so the glob is never expanded there;
 # the CALLING shell tries it first, against the Proxmox HOST's filesystem, and
@@ -1557,23 +1566,55 @@ pct exec 106 -- /opt/knapper/cli/knapper version   # RECORD this — the rollbac
 pct exec 106 -- sh -c 'ls -l /opt/knapper/*.tar.gz'   # the retained previous artifact
 ```
 
-Record the running version before, not after. Once the new tarball is
-unpacked, the only evidence of what you were on is what you wrote down — the
-old binary is gone, and the tag alone will not tell you which build the CT
-actually had.
+Record the running version before, not after. `activate-release.sh --show`
+will name the previous release afterwards, but what you wrote down is the
+evidence that does not depend on the host being in the state you think.
+```sh
+pct exec 106 -- sh /opt/knapper/current/ops/activate-release.sh --show   # current + previous
+```
 
 ### 10.2 Install
 
+**The layout.** Every release is unpacked into its own directory and the units
+run from a link:
+
+```
+/opt/knapper/releases/<v>+g<ref>/{cli,mcp,ops}   one per release; never written to once unpacked
+/opt/knapper/current  -> releases/<v>+g<ref>     what every unit's ExecStart names
+/opt/knapper/previous -> releases/<v>+g<ref>     what current pointed at before the last switch
+/opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz the retained artifacts (running + previous)
+```
+
+Installing is therefore two separate acts. UNPACKING a release beside the
+running one touches nothing that is running, can be repeated, and can be
+thrown away. ACTIVATING it moves `current` (one atomic rename, done by
+`ops/activate-release.sh`, which restarts nothing) and is undone by the same
+script with `--previous`. Before 0.19.0 the tarball was unpacked OVER the
+running tree: a live process's files were replaced under it, anything the new
+release no longer shipped stayed behind, and rolling back meant unpacking an
+older tarball over a newer one. A deployment still in that state moves across
+once — §10.6.
+
 `knapper-commit.timer` fires on a schedule and `knapper commit` takes the
-vault-wide lock; stopping it first means the upgrade cannot land mid-snapshot.
+vault-wide lock; stopping it first means the switch cannot land mid-snapshot.
 
 ```sh
 scp knapper-<v>+g<ref>-linux-x64.tar.gz root@<ct-address>:/opt/knapper/
+# Unpack beside the running release. Into a .partial directory and renamed,
+# so the release's directory either does not exist or is complete.
+pct exec 106 -- sh -c 'rm -rf /opt/knapper/releases/<v>+g<ref>.partial && mkdir -p /opt/knapper/releases/<v>+g<ref>.partial'
+pct exec 106 -- tar --no-same-owner -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /opt/knapper/releases/<v>+g<ref>.partial
+pct exec 106 -- mv /opt/knapper/releases/<v>+g<ref>.partial /opt/knapper/releases/<v>+g<ref>
+
+# Compare /etc with the release BEFORE switching to it: the copy of
+# check-installed.sh inside a release reports on that release.
+pct exec 106 -- sh /opt/knapper/releases/<v>+g<ref>/ops/check-installed.sh
+# (the report is explained below; reconcile, then:)
 pct exec 106 -- systemctl stop knapper-commit.timer knapper.service
-pct exec 106 -- tar -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /opt/knapper
+pct exec 106 -- sh /opt/knapper/releases/<v>+g<ref>/ops/activate-release.sh <v>+g<ref>
 
 # systemd units and the logrotate drop-in ship IN the tarball and can change
-# between releases; NONE of them is updated by unpacking over /opt/knapper.
+# between releases; NONE of them is updated by unpacking or activating a release.
 # This reports every shipped file as identical / DIFFERS / NOT INSTALLED, and
 # it DERIVES that set from the artifact rather than from a list — the list this
 # replaced named four of the six units that ship, and the two it omitted
@@ -1595,7 +1636,7 @@ pct exec 106 -- tar -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /op
 # drop-in, `knapper.service.d/site.conf` (§5). It is held to two rules —
 # Environment= lines only, and the only file in its directory — and anything
 # else there is reported like any other override.
-pct exec 106 -- sh /opt/knapper/ops/check-installed.sh
+pct exec 106 -- sh /opt/knapper/current/ops/check-installed.sh
 # exit 0  nothing to do. This is the normal answer for a deployment whose
 #         site values are in the drop-in: every unit is installed as shipped.
 #         When a release CHANGES a unit, the report says DIFFERS (exit 1) and
@@ -1659,8 +1700,8 @@ evidence.
 ### 10.3 Prove the restart took
 
 The check the rest of this runbook cannot make. A restart onto the OLD binary
-— unit not reloaded, tarball unpacked beside `/opt/knapper` rather than into
-it — passes every other check in this file, because the old build satisfies
+— unit not reloaded, `current` never moved, a unit still naming the in-place
+path from before 0.19.0 — passes every other check in this file, because the old build satisfies
 the same contract:
 
 ```sh
@@ -1688,7 +1729,7 @@ demand that exact build. Running the check from the tarball's own CLI makes it
 
 ```sh
 pct exec 106 -- sh -c '( . /root/.knapper-verify.env
-    /opt/knapper/cli/knapper verify --url https://mcp.example.com/ \
+    /opt/knapper/current/cli/knapper verify --url https://mcp.example.com/ \
         --expect-this-version --expect-access )'
 ```
 
@@ -1740,34 +1781,51 @@ and hash there are the ones the release was tested against.
 
 ### 10.4 Rollback
 
-The acceptance criterion for the rollback is the same check, aimed at the old
-version — not "the service came back up":
+Rolling back is the switch run backwards: `current` returns to the release it
+pointed at before, and the service restarts onto it. The acceptance criterion
+is the same check as an upgrade, aimed at the old version — not "the service
+came back up":
 
 ```sh
+pct exec 106 -- sh /opt/knapper/current/ops/activate-release.sh --show      # previous = where this goes
 pct exec 106 -- systemctl stop knapper.service knapper-commit.timer
-pct exec 106 -- tar -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /opt/knapper   # the RETAINED previous artifact
+pct exec 106 -- sh /opt/knapper/current/ops/activate-release.sh --previous  # moves the link; restarts nothing
 pct exec 106 -- systemctl daemon-reload
 pct exec 106 -- systemctl start knapper.service knapper-commit.timer
 ( . /root/.knapper-verify.env                                          # §6.5's file
   knapper verify --url https://mcp.example.com/ --expect-version <v> ) # the version recorded in §10.1
 ```
 
-Rolling back the BINARY does not roll back `/etc`. If §10.2's report was
-reconciled by hand — a shipped unit installed, or a knob added to the site
-drop-in, to match the new release — re-run
-`pct exec 106 -- sh /opt/knapper/ops/check-installed.sh` after the old tarball
-is unpacked and undo anything the old build does not understand. A config knob
-a release introduced is the case that bites: the old binary ignores it
-silently, and the deployment then runs with a setting nothing reads.
+`--previous` refuses, and moves nothing, if no previous release is recorded
+or its directory is no longer complete. To go to any other unpacked release,
+name it: `activate-release.sh <v>+g<ref>`. If its directory has been pruned,
+unpack its tarball again as in §10.2.
+
+**Rehearse it on the first upgrade after §10.6**, while nothing is wrong:
+activate, verify, `--previous`, restart, verify the old version, then forward
+again. Until that has been done once on this host the rollback is a design,
+not a tested path.
+
+Rolling back the BINARY does not roll back `/etc`. After the switch, run the
+OLD release's own report —
+`pct exec 106 -- sh /opt/knapper/current/ops/check-installed.sh` — and make
+`/etc` match it: a unit the newer release changed is reinstalled from
+`/opt/knapper/current/ops/systemd/` (patch releases never change one, so this
+only arises across a minor), and a knob added to the site drop-in for the
+newer build is removed. A config knob a release introduced is the case that
+bites: the old binary ignores it silently, and the deployment then runs with
+a setting nothing reads.
 
 `pct rollback 106 pre-upgrade-<term>` is the heavier option and reverts the VAULT with
 it — every note written since the snapshot goes too, and Sync will then
-propagate that loss to Dan's devices. Use the tarball path unless the vault
-itself is what is damaged.
+propagate that loss to Dan's devices. Use the switch unless the vault itself
+is what is damaged.
 
-Keep the previous release's tarball on the CT after every upgrade. Retaining
-exactly one is the point: it is the artifact §10.4 needs, and it is what makes
-"roll back" a two-minute operation rather than a rebuild from a tag.
+Keep the previous release on the CT after every upgrade — its directory AND
+its tarball. Retaining exactly one previous release is the point: the
+directory is what makes "roll back" one rename and a restart, and the tarball
+is what the directory is rebuilt from if it is ever in doubt.
+`ops/deploy.sh` prunes to exactly that pair, and only after verify has passed.
 
 ### 10.5 Moving site values into the drop-in (once, for a deployment installed before 0.18.0)
 
@@ -1794,7 +1852,7 @@ is actually running with — and prints setting NAMES only.
 #    unit differs from the shipped one in anything but Environment= lines, if
 #    this deployment switched a shipped setting OFF, or if a line is in a
 #    shape it will not guess about — reconcile that by hand, then re-run.
-pct exec 106 -- sh -c 'sh /opt/knapper/ops/site-conf.sh plan > /root/site.conf.proposed'
+pct exec 106 -- sh -c 'sh /opt/knapper/current/ops/site-conf.sh plan > /root/site.conf.proposed'
 #    Wanted, on stderr:
 #      shipped unit + that drop-in  ==  the installed unit's environment (N keys): yes
 #      and it reproduces the RUNNING service's environment: yes
@@ -1805,7 +1863,7 @@ pct exec 106 -- cat /root/site.conf.proposed      # READ it: [Service] + your va
 pct exec 106 -- mkdir -p /root/unit-backups /etc/systemd/system/knapper.service.d
 pct exec 106 -- cp -p /etc/systemd/system/knapper.service /root/unit-backups/knapper.service.pre-site-conf
 pct exec 106 -- install -m 644 /root/site.conf.proposed /etc/systemd/system/knapper.service.d/site.conf
-pct exec 106 -- cp /opt/knapper/ops/systemd/knapper.service /etc/systemd/system/knapper.service
+pct exec 106 -- cp /opt/knapper/current/ops/systemd/knapper.service /etc/systemd/system/knapper.service
 
 # 3. Load it. daemon-reload restarts NOTHING — the running service keeps the
 #    environment it started with, which is what step 4 compares against.
@@ -1815,8 +1873,8 @@ pct exec 106 -- systemctl daemon-reload
 #      the unit is byte-identical to the shipped one
 #      the drop-in holds only Environment= lines
 #      unit + drop-in reproduce the running service's environment — a restart changes nothing
-pct exec 106 -- sh /opt/knapper/ops/site-conf.sh check
-pct exec 106 -- sh /opt/knapper/ops/check-installed.sh    # exit 0, the drop-in named
+pct exec 106 -- sh /opt/knapper/current/ops/site-conf.sh check
+pct exec 106 -- sh /opt/knapper/current/ops/check-installed.sh    # exit 0, the drop-in named
 ```
 
 If step 4 fails, nothing has changed for the running service yet: put the
@@ -1836,3 +1894,53 @@ back to a build older than 0.18.0 (§10.4) needs nothing undone: `/etc` is not
 touched by unpacking, the drop-in keeps supplying the values, and the only
 visible difference is that the older `check-installed.sh` reports the drop-in
 as an OVERRIDE DIR.
+
+### 10.6 Moving to per-release directories (once, for a deployment installed before 0.19.0)
+
+Before 0.19.0 a release was unpacked over `/opt/knapper` itself and the units
+ran `/opt/knapper/mcp/Knapper.Mcp`. From 0.19.0 the units run
+`/opt/knapper/current/…` (§10.2). The move happens during the upgrade TO the
+first 0.19-or-later release, and `ops/deploy.sh` walks it: it reports the
+in-place layout at its preflight, unpacks the new release into `releases/`,
+and refuses to activate until the loaded unit runs from `current/`.
+
+What is different about this one upgrade:
+
+- **The units change**, all three that name a path (`knapper.service`,
+  `knapper-commit.service`, `knapper-heartbeat.service`), so the unit diff is
+  not empty. With the site drop-in in place (§10.5 — do that first) the fix is
+  mechanical: back the installed units up, install the shipped ones unchanged.
+
+  ```sh
+  pct exec 106 -- mkdir -p /root/unit-backups/pre-release-dirs
+  pct exec 106 -- sh -c 'cp -p /etc/systemd/system/knapper*.service /etc/systemd/system/knapper*.timer /root/unit-backups/pre-release-dirs/'
+  pct exec 106 -- sh -c 'cp /opt/knapper/releases/<v>+g<ref>/ops/systemd/*.service /opt/knapper/releases/<v>+g<ref>/ops/systemd/*.timer /etc/systemd/system/'
+  pct exec 106 -- systemctl daemon-reload
+  pct exec 106 -- sh /opt/knapper/releases/<v>+g<ref>/ops/check-installed.sh   # exit 0 before anything is switched
+  ```
+
+  `daemon-reload` restarts nothing, but from this moment a restart of
+  `knapper.service` needs `/opt/knapper/current` to exist — and the two timers
+  already do: `knapper-heartbeat.timer` fires every minute and now runs
+  `current/ops/sync-heartbeat.sh`. So activate promptly; a heartbeat that
+  cannot run stops refreshing the stamp, and mutations fail closed after the
+  budget (300 s by default). That is the safe direction, and the reason not
+  to leave this step half done.
+
+- **The rollback target is the in-place tree**, not a release directory: the
+  old build has none. Nothing in this procedure touches
+  `/opt/knapper/{cli,mcp,ops}`, so rolling back is restoring the backed-up
+  units, `daemon-reload`, and a restart:
+
+  ```sh
+  pct exec 106 -- sh -c 'cp -p /root/unit-backups/pre-release-dirs/* /etc/systemd/system/'
+  pct exec 106 -- systemctl daemon-reload
+  pct exec 106 -- systemctl restart knapper.service
+  ```
+
+- **The in-place tree is removed on the NEXT upgrade**, not this one.
+  `ops/deploy.sh`'s retention keeps it while it is the only rollback there is,
+  and lists it for deletion once the rollback target is a release directory
+  of its own.
+
+After this, every upgrade is §10.2 and every rollback is §10.4.

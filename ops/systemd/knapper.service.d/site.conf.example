@@ -2,7 +2,7 @@
 #
 # Install (runbook §5):
 #   mkdir -p /etc/systemd/system/knapper.service.d
-#   cp /opt/knapper/ops/systemd/knapper.service.d/site.conf.example \
+#   cp /opt/knapper/current/ops/systemd/knapper.service.d/site.conf.example \
 #      /etc/systemd/system/knapper.service.d/site.conf
 #   $EDITOR /etc/systemd/system/knapper.service.d/site.conf
 #   systemctl daemon-reload

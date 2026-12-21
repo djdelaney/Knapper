@@ -140,6 +140,19 @@ that is not 40 hex. `--build-local` is the escape hatch (`ops/publish.sh`).
   proves unit + drop-in against the RUNNING process's environment in both
   directions; the reverse direction (a setting the service has that the files
   no longer supply) is the one that catches a dropped line.
+- **A release is unpacked beside the running one and switched to; never
+  unpacked over it.** `/opt/knapper/releases/<version>/` per release,
+  `/opt/knapper/current` a link every unit's `ExecStart` names, `previous`
+  the rollback. `ops/activate-release.sh` moves the links atomically and does
+  NOTHING else — no restart, no `/etc` — so a release can be staged without
+  being run, and the same script is the rollback (`--previous`). Three things
+  keep this true and fail silently if undone: a unit that names a path outside
+  `current/` keeps running a release nothing updates (pinned in
+  `tests/shell/test_activate_release.sh`); `check-installed.sh` and
+  `site-conf.sh` find their release from their OWN location, so a hard-coded
+  root would report on the wrong one; and `ops/deploy.sh` refuses to activate
+  until the LOADED unit runs from `current/`, because the restart would
+  otherwise bring back the old build with the link already moved.
 - **A patch release is one a host can take unattended**, so it may not change
   what a person installs by hand: anything under `ops/systemd/`,
   `ops/logrotate/` or `ops/monitor/` — a comment included, because extracting
