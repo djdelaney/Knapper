@@ -513,6 +513,103 @@ run
 [ "$STATUS" -eq 1 ] || fail "a run over an interrupted apply exited $STATUS, expected 1"
 case "$OUT" in *"earlier apply was interrupted"*) ;; *) fail "an interrupted apply was not refused: $OUT" ;; esac
 [ "$(restarts)" = 0 ] || fail "a run over an interrupted apply restarted the service"
+
+# ---- 13. retention: the running release and its rollback stay ---------------
+OLD_A=1.4.0+g2222222; OLD_B=1.4.1+g3333333; OLD_MINOR=1.3.99+g4444444
+NEWER_PATCH=1.4.10+g5555555; NEWER_MINOR=1.5.0+g6666666
+# plant <version> — a release directory and its tarball, as a deploy leaves them.
+plant() { tree "$BASE/releases/$1" "$1"; : > "$BASE/knapper-$1-linux-x64.tar.gz"; }
+kept() { [ -d "$BASE/releases/$1" ] && [ -f "$BASE/knapper-$1-linux-x64.tar.gz" ]; }
+gone() { [ ! -e "$BASE/releases/$1" ] && [ ! -e "$BASE/knapper-$1-linux-x64.tar.gz" ]; }
+# clutter — everything retention could wrongly take, around a host on $RUN.
+clutter() {
+    : > "$BASE/knapper-$RUN-linux-x64.tar.gz"
+    plant "$OLD_A"; plant "$OLD_B"; plant "$OLD_MINOR"
+    # Newer than what runs: a release somebody unpacked for a guided deploy.
+    # 1.4.10 is newer than 1.4.3 only when patches are compared as numbers.
+    plant "$NEWER_PATCH"; plant "$NEWER_MINOR"
+    # Names that are not exactly a release's.
+    mkdir -p "$BASE/releases/scratch" "$BASE/releases/$OLD_A.partial" "$FIX/elsewhere"
+    : > "$BASE/knapper-old-linux-x64.tar.gz"; : > "$BASE/knapper-$OLD_A-linux-x64.tar.gz.part"; : > "$BASE/notes.txt"
+    # A link with a release's name is not a release directory.
+    ln -s "$FIX/elsewhere" "$BASE/releases/1.2.0+g7777777"
+    : > "$FIX/elsewhere/keep"
+}
+bystanders_kept() {
+    kept "$NEWER_PATCH" || fail "$1: a NEWER patch on disk (1.4.10 > the running patch) was removed"
+    kept "$NEWER_MINOR" || fail "$1: a NEWER minor on disk was removed"
+    [ -d "$BASE/releases/scratch" ] && [ -d "$BASE/releases/$OLD_A.partial" ] || fail "$1: a directory that is not named as a release was removed"
+    [ -f "$BASE/knapper-old-linux-x64.tar.gz" ] && [ -f "$BASE/knapper-$OLD_A-linux-x64.tar.gz.part" ] && [ -f "$BASE/notes.txt" ] \
+        || fail "$1: a file that is not named as a release tarball was removed"
+    [ -L "$BASE/releases/1.2.0+g7777777" ] && [ -f "$FIX/elsewhere/keep" ] || fail "$1: a symlink in releases/ (or what it points at) was removed"
+}
+all_kept() {
+    kept "$OLD_A" && kept "$OLD_B" && kept "$OLD_MINOR" || fail "$1: an older release was removed"
+    bystanders_kept "$1"
+}
+
+# After a verified install: older releases go, current + previous stay.
+new_case p_install; clutter
+run
+[ "$STATUS" -eq 0 ] || fail "apply with older releases on disk exited $STATUS: $OUT"
+on_release "$NEW" || fail "apply with older releases on disk did not land on $NEW"
+gone "$OLD_A" && gone "$OLD_B" && gone "$OLD_MINOR" || fail "older releases were left after a verified install: $(ls "$BASE" "$BASE/releases" | tr '\n' ' ')"
+kept "$NEW" || fail "retention removed the RUNNING release or its tarball"
+kept "$RUN" || fail "retention removed the ROLLBACK release or its tarball"
+bystanders_kept "after an install"
+for _what in "releases/$OLD_A/" "knapper-$OLD_B-linux-x64.tar.gz"; do
+    case "$OUT" in *"pruned  $_what"*) ;; *) fail "the report does not name what was removed ($_what): $OUT" ;; esac
+done
+case "$OUT" in *"pruned  releases/$RUN"*|*"pruned  releases/$NEW"*) fail "the report says a kept release was pruned" ;; esac
+# The rollback it kept still works: the link moves back and the tree is whole.
+sh "$BASE/current/ops/activate-release.sh" --base "$BASE" --previous >/dev/null 2>&1 || fail "activate-release --previous failed after retention ran"
+[ "$(readlink "$BASE/current")" = "releases/$RUN" ] && [ -x "$BASE/current/cli/knapper" ] || fail "the kept rollback release is not usable"
+
+# On a run that finds nothing newer: the same rule, and `previous` is kept
+# even though it is older than what runs.
+new_case p_idle; releases v1.4.2 v1.4.1; clutter; ln -s "releases/$OLD_A" "$BASE/previous"
+run
+[ "$STATUS" -eq 0 ] || fail "an up-to-date run with older releases exited $STATUS: $OUT"
+case "$OUT" in *"up to date"*) ;; *) fail "an up-to-date run with older releases is not 'up to date': $OUT" ;; esac
+gone "$OLD_B" && gone "$OLD_MINOR" || fail "an up-to-date run left older releases"
+kept "$OLD_A" || fail "an up-to-date run removed the release 'previous' points at"
+[ -d "$BASE/releases/$RUN" ] && [ -f "$BASE/knapper-$RUN-linux-x64.tar.gz" ] || fail "an up-to-date run removed the running release"
+bystanders_kept "an up-to-date run"
+[ "$(restarts)" = 0 ] || fail "retention on an up-to-date run restarted the service"
+on_release "$RUN" || fail "retention on an up-to-date run moved the host"
+
+# Off means off, and anything that is not exactly "yes" is off.
+for _v in no maybe; do
+    new_case "p_off_$_v"; clutter; echo "UPDATE_PRUNE=$_v" >> "$FIX/conf"
+    run
+    on_release "$NEW" || fail "UPDATE_PRUNE=$_v: apply did not land on $NEW"
+    all_kept "UPDATE_PRUNE=$_v"
+    case "$OUT" in *"pruned  "*) fail "UPDATE_PRUNE=$_v: the report says something was pruned" ;; esac
+done
+
+# After a rollback nothing is removed: not the old releases, not the one that failed.
+new_case p_rollback; clutter; echo 1 > "$FIX/verify-rc"
+run
+case "$OUT" in *"ROLLED BACK"*) ;; *) fail "the retention rollback case did not roll back: $OUT" ;; esac
+all_kept "after a rollback"
+[ -d "$BASE/releases/$NEW" ] || fail "a rolled-back release was removed — that is the evidence"
+run
+all_kept "the run after a rollback"
+
+# Report mode deletes nothing, by config or by flag.
+CASE_MODE=report
+new_case p_report; clutter; before=$(snapshot)
+run
+case "$OUT" in *"WOULD INSTALL"*) ;; *) fail "report mode with older releases did not report: $OUT" ;; esac
+[ "$(snapshot)" = "$before" ] || fail "report mode removed something"
+new_case p_report_idle; releases v1.4.2; clutter; before=$(snapshot)
+run
+case "$OUT" in *"up to date"*) ;; *) fail "report mode, nothing newer: $OUT" ;; esac
+[ "$(snapshot)" = "$before" ] || fail "report mode removed something on an up-to-date run"
+CASE_MODE=apply
+new_case p_flag_idle; releases v1.4.2; clutter; before=$(snapshot)
+run --report
+[ "$(snapshot)" = "$before" ] || fail "--report over an apply config removed something"
 CASE_MODE=report
 
 if [ "$FAILURES" -ne 0 ]; then

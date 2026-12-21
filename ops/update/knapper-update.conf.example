@@ -26,6 +26,12 @@ UPDATE_MODE=report
 #UPDATE_VERIFY_URL=https://mcp.example.com/
 #UPDATE_VERIFY_ENV=/root/.knapper-verify.env
 
+# Apply mode only. yes (default): once the host is proven healthy on its
+# release, remove release directories and tarballs OLDER than it, keeping the
+# one `previous` points at — the running release and its rollback stay. no:
+# never delete; each applied patch then leaves ~300 MB for a person to prune.
+#UPDATE_PRUNE=yes
+
 # Defaults shown.
 #UPDATE_HEALTH_WAIT=60
 #UPDATE_API=https://api.github.com

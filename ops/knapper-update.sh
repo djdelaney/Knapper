@@ -28,8 +28,17 @@
 #           to the release that was running, the service is restarted, and the
 #           candidate is marked failed so it is not tried again tomorrow. A
 #           person clears that mark (the report names the file).
-#           It never edits /etc, never installs a unit, never takes a minor,
-#           and never deletes an older release — retention stays a person's.
+#           It never edits /etc, never installs a unit, never takes a minor.
+#
+#           Retention (apply mode only, UPDATE_PRUNE=no turns it off): once
+#           the host is PROVEN healthy on its release — after a verified
+#           install, or on a run that finds nothing newer — release
+#           directories and tarballs OLDER than the running version are
+#           removed, except the one <base>/previous names. So the host keeps
+#           the running release and its rollback, as ops/deploy.sh's retention
+#           does. Never anything newer than what is running (that is a release
+#           somebody is in the middle of deploying), never after a rollback,
+#           never a name that is not exactly a release's.
 #
 # What "could take unattended" means — every line is a refusal if it fails:
 #
@@ -125,6 +134,7 @@ UPDATE_MODE=report
 UPDATE_VERIFY_URL=
 UPDATE_VERIFY_ENV=
 UPDATE_HEALTH_WAIT=60
+UPDATE_PRUNE=yes
 [ -f "$CONFIG" ] || { echo "knapper-update: no configuration at $CONFIG — copy ops/update/knapper-update.conf.example there" >&2; exit 2; }
 # shellcheck source=/dev/null
 . "$CONFIG"
@@ -212,6 +222,44 @@ notify() {
 api() { curl -fsS -m "$UPDATE_CURL_TIMEOUT" -H 'Accept: application/vnd.github+json' "$UPDATE_API/$1"; }
 
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+\+g[0-9a-f]{7,40}$'
+
+# older_than <version> <version> — true when the first is a strictly lower
+# MAJOR.MINOR.PATCH than the second. Compared as numbers: 1.4.9 < 1.4.10.
+older_than() {
+    printf '%s %s\n' "${1%%+*}" "${2%%+*}" | awk '{
+        split($1, a, "."); split($2, b, ".")
+        for (i = 1; i <= 3; i++) { if (a[i] + 0 < b[i] + 0) exit 0; if (a[i] + 0 > b[i] + 0) exit 1 }
+        exit 1 }'
+}
+
+# prune_old <running-version> — see "Retention" at the top. Called only after
+# this run has itself proven the host healthy on <running-version>.
+prune_old() {
+    [ "$MODE" = apply ] || return 0
+    case "$UPDATE_PRUNE" in yes) ;; *) return 0 ;; esac
+    _cur=$(readlink "$BASE/current" 2>/dev/null || true); _cur=${_cur#releases/}
+    _prev=$(readlink "$BASE/previous" 2>/dev/null || true); _prev=${_prev#releases/}
+    # The link and the proven version must agree, or nothing is known about
+    # what is safe to remove.
+    [ "$_cur" = "$1" ] || return 0
+    for _p in "$BASE"/releases/*; do
+        [ -d "$_p" ] && [ ! -L "$_p" ] || continue
+        _v=${_p##*/}
+        printf '%s\n' "$_v" | grep -Eq "$VERSION_RE" || continue
+        [ "$_v" != "$_cur" ] && [ "$_v" != "$_prev" ] || continue
+        older_than "$_v" "$_cur" || continue
+        rm -rf "${BASE:?}/releases/${_v:?}" && say "  pruned  releases/$_v/"
+    done
+    for _p in "$BASE"/knapper-*-linux-x64.tar.gz; do
+        [ -f "$_p" ] && [ ! -L "$_p" ] || continue
+        _v=${_p##*/knapper-}; _v=${_v%-linux-x64.tar.gz}
+        printf '%s\n' "$_v" | grep -Eq "$VERSION_RE" || continue
+        [ "$_v" != "$_cur" ] && [ "$_v" != "$_prev" ] || continue
+        older_than "$_v" "$_cur" || continue
+        rm -f "${BASE:?}/knapper-${_v:?}-linux-x64.tar.gz" && say "  pruned  knapper-$_v-linux-x64.tar.gz"
+    done
+    return 0
+}
 CAND_TAG=
 
 say "knapper-update $MODE   $(date -u '+%Y-%m-%dT%H:%M:%SZ')   releases: $UPDATE_REPO"
@@ -272,6 +320,7 @@ NEWER_MINOR=$(printf '%s\n' "$VERSIONS" | awk -F. -v M="$R_MAJOR" -v N="$R_MINOR
 
 if [ -z "$CAND" ]; then
     say "candidate none — $R_CORE is the newest patch of $R_MAJOR.$R_MINOR"
+    prune_old "$RUNNING"
     finish 0 "current $R_CORE" "up to date"
 fi
 CAND_TAG="v$CAND"
@@ -510,6 +559,7 @@ sh "$BASE/current/ops/check-installed.sh" "$@" >"$STATE_DIR/check-after.txt" 2>&
 ok "/etc matches the running release"
 
 rm -f "${STATE_DIR:?}/applying"
+prune_old "$NEW_VER"
 FOOTER="apply mode: $NEW_VER is running; rollback: sh $BASE/current/ops/activate-release.sh --previous && systemctl restart knapper.service   (back to $RUNNING)"
 # Keyed as "current": tomorrow's "up to date" is the same answer, not news.
 finish 0 "current $CAND" "INSTALLED $NEW_VER over $RUNNING — verified after restart"

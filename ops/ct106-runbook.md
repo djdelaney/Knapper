@@ -2071,9 +2071,15 @@ that build again. The outcomes:
 Two restarts is the most a bad patch costs: one onto it, one off it. The mark
 is why it is not two every morning.
 
-What apply mode never does: take a MINOR, edit `/etc`, install a unit, or
-delete an older release. Each applied patch therefore leaves one more release
-directory and tarball in `/opt/knapper/`; prune them with `ops/deploy.sh`'s
-retention on the next guided deploy, or by hand, keeping the running release
-and `previous`. A full disk makes step 1 refuse, which is safe and is also
-your reminder.
+What apply mode never does: take a MINOR, edit `/etc`, or install a unit.
+
+**Retention.** Apply mode keeps what `ops/deploy.sh`'s retention keeps: the
+running release and its rollback. Once a run has proven the host healthy on
+its release (after a verified install, or on a run that finds nothing newer)
+it removes release directories and tarballs in `/opt/knapper/` that are OLDER
+than the running version, except the one `previous` points at, and says so in
+the report (`pruned …`). It never removes anything newer than what is running
+(a release unpacked for a guided deploy that is still at its gates), nothing
+after a rollback, and nothing whose name is not exactly a release's.
+`UPDATE_PRUNE=no` in the config turns this off; each applied patch then leaves
+about 300 MB behind, and a full disk makes step 1 refuse.
