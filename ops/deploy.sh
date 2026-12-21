@@ -21,14 +21,31 @@
 # KNAPPER_PUBLIC_URL. Everything else has a default or is optional.
 #
 # Usage:
-#   ops/deploy.sh --dry-run          # read-only: preflight + build + diffs + prune PLAN
+#   ops/deploy.sh --dry-run          # read-only on the host: preflight + artifact + diffs + prune PLAN
 #   ops/deploy.sh                    # full run, stops at each gate
-#   ops/deploy.sh --skip-build       # use the newest existing artifact
+#   ops/deploy.sh --build-local      # build with ops/publish.sh instead of fetching the release
+#   ops/deploy.sh --skip-build       # use the newest existing artifact in artifacts/ (unverified)
 #   ops/deploy.sh --no-prune         # skip retention (you then owe a manual prune)
 #
+# What gets installed: the GitHub Release asset for the tag HEAD sits on — the
+# tarball CI built, tested and attested on main — fetched with `gh` and
+# checked three ways before anything is copied: its name carries the tag's
+# version and commit, its sha256 matches the published one, and its signed
+# attestation verifies against the tag's commit (§3). That is the same
+# artifact, checked the same way, that an unattended host-side update
+# installs; a workstation build is a different binary nobody else tested.
+# --build-local and --skip-build remain for a host that cannot reach the
+# release or a build that was never released, and say so in the log.
+#
 # Why each gate exists, in brief:
-#   §1  publish.sh builds the WORKING TREE: a clean tree is what binds the
-#       artifact to the tag, and verify --expect-version refuses a .dirty build.
+#   §1  HEAD must be exactly a release tag: the tag names the release that is
+#       fetched and the commit its attestation is checked against. (With
+#       --build-local, publish.sh builds the WORKING TREE: a clean tree is what
+#       binds the artifact to the tag, and verify refuses a .dirty build.)
+#   §3  the attestation check is given the tag's commit as --source-digest and
+#       is REFUSED unless that is 40 hex characters: gh skips the digest check
+#       when the value is empty, and every push to main is signed, so an
+#       unresolved tag would otherwise verify any main build ever made.
 #   §2  the running version IS the rollback target, and a rollback path is only
 #       printed once the tarball for it is proven present on the host. It also
 #       REPORTS the tunnel's cloudflared against the host's apt candidate —
@@ -359,21 +376,80 @@ retention_step() {
   esac
 }
 
+# Where releases come from: the checkout's own origin. Prints "HOST OWNER/NAME"
+# for an https or ssh remote URL and fails on anything else. Derived rather
+# than written here because this file names no host (see the header); it is
+# printed before the first gate so the operator sees what is being trusted.
+release_source() {
+  local url="$1" host repo
+  case "$url" in
+    https://*)   url="${url#https://}";   host="${url%%/*}"; repo="${url#*/}" ;;
+    ssh://git@*) url="${url#ssh://git@}"; host="${url%%/*}"; repo="${url#*/}" ;;
+    git@*:*)     url="${url#git@}";       host="${url%%:*}"; repo="${url#*:}" ;;
+    *) return 1 ;;
+  esac
+  repo="${repo%/}"; repo="${repo%.git}"
+  [[ "$host" =~ ^[A-Za-z0-9.-]+$ && "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+  echo "$host $repo"
+}
+
+# release_asset TAG COMMIT ASSET-NAME... → prints the tarball's name, or prints
+# why this release cannot be installed and returns 1. Everything that binds
+# "the file about to be downloaded" to "the tag HEAD sits on" is decided here,
+# from names alone, before a byte is fetched:
+#   · the tag is a plain release tag, and its commit is a full 40-hex id
+#     (an empty or short one would switch the attestation's digest check off);
+#   · exactly ONE tarball carries the tag's version, and the build ref in its
+#     name is a prefix of that commit — a re-tag or a mis-promoted asset fails
+#     here, not after it is running;
+#   · its .sha256 and its .sigstore.jsonl bundle are published beside it.
+release_asset() {
+  local tag="$1" commit="$2"; shift 2
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || { echo "'$tag' is not a release tag (vMAJOR.MINOR.PATCH)"; return 1; }
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] \
+    || { echo "tag $tag did not resolve to a 40-hex commit (got '${commit}') — refusing: an empty digest makes the attestation check accept any build"; return 1; }
+  local ver="${tag#v}" n tar="" count=0 ref sha=0 bundle=0
+  for n in "$@"; do
+    case "$n" in "knapper-$ver+g"*"-linux-x64.tar.gz") tar="$n"; count=$((count + 1)) ;; esac
+  done
+  [ "$count" -eq 1 ] \
+    || { echo "release $tag carries $count tarball(s) named knapper-$ver+g<ref>-linux-x64.tar.gz, expected exactly 1"; return 1; }
+  ref="${tar#"knapper-$ver+g"}"; ref="${ref%-linux-x64.tar.gz}"
+  if ! [[ "$ref" =~ ^[0-9a-f]{7,40}$ ]] || [ "${commit#"$ref"}" = "$commit" ]; then
+    echo "release $tag's tarball was built from g$ref, which is not the tag's commit ${commit:0:12}"; return 1
+  fi
+  for n in "$@"; do
+    [ "$n" = "$tar.sha256" ] && sha=1
+    [ "$n" = "$tar.sigstore.jsonl" ] && bundle=1
+  done
+  [ "$sha" -eq 1 ] || { echo "release $tag has no $tar.sha256"; return 1; }
+  [ "$bundle" -eq 1 ] || { echo "release $tag has no $tar.sigstore.jsonl — without the bundle there is nothing to verify the build against"; return 1; }
+  echo "$tar"
+}
+
 # Sourced by tests/shell/test_deploy.sh for the functions above; nothing below
 # runs when sourced that way.
 if [ "${KNAPPER_DEPLOY_LIB:-0}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 
 # ─────────────────────────── main ──────────────────────────────
-DRY_RUN=0; SKIP_BUILD=0; NO_PRUNE=0; VERIFY_OK=0
+DRY_RUN=0; SKIP_BUILD=0; BUILD_LOCAL=0; NO_PRUNE=0; VERIFY_OK=0
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY_RUN=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
+    --build-local) BUILD_LOCAL=1 ;;
     --no-prune) NO_PRUNE=1 ;;
     -h|--help) awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0"; exit 0 ;;
     *) echo "unknown flag: $a" >&2; exit 2 ;;
   esac
 done
+
+[ "$SKIP_BUILD" -eq 1 ] && [ "$BUILD_LOCAL" -eq 1 ] && { echo "--skip-build and --build-local are different sources; pick one" >&2; exit 2; }
+# release (default) | build (--build-local) | existing (--skip-build)
+SOURCE=release
+[ "$BUILD_LOCAL" -eq 1 ] && SOURCE=build
+[ "$SKIP_BUILD" -eq 1 ] && SOURCE=existing
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 load_config
@@ -391,12 +467,27 @@ cd "$REPO"
 [ -f ops/publish.sh ] || die "ops/publish.sh missing — is this script inside the Knapper repo?"
 if [ -n "$(git status --porcelain)" ]; then
   git status --short
-  die "working tree is dirty — publish.sh builds the tree, and a .dirty build is refused by verify --expect-version"
+  die "working tree is dirty — this script and the checks it runs come from the tree, publish.sh builds it, and a .dirty build is refused by verify --expect-version"
 fi
 ok "git tree clean"
 TAG="$(git describe --tags --exact-match HEAD 2>/dev/null || true)"
 echo "   HEAD  $(git rev-parse --short HEAD)  ${TAG:-(not a tag)}"
-[ -n "$TAG" ] || warn "HEAD is not exactly a tag — ship only a tag CI passed (ops/release.sh --ship)"
+if [ "$SOURCE" = release ]; then
+  [ -n "$TAG" ] || die "HEAD is not exactly a tag, so there is no release to fetch — check out the release tag (git checkout --detach refs/tags/v<version>), or pass --build-local to build this tree"
+  command -v gh >/dev/null 2>&1 || die "gh (the GitHub CLI) is not installed — it fetches the release and verifies its attestation. Install it, or pass --build-local"
+  REL_SRC="$(release_source "$(git remote get-url origin 2>/dev/null || true)")" \
+    || die "cannot tell where releases come from: origin is not an https or ssh remote URL of the form HOST/OWNER/NAME"
+  REL_HOST="${REL_SRC%% *}"; REL_REPO="${REL_SRC#* }"
+  # refs/tags/… spelled out: a bare name resolves to a local BRANCH of that
+  # name if one exists.
+  TAG_COMMIT="$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" || true)"
+  [ "$TAG_COMMIT" = "$(git rev-parse HEAD)" ] || die "refs/tags/$TAG does not resolve to HEAD — refusing to guess which commit the release was built from"
+  echo "   source  release $TAG of $REL_REPO on $REL_HOST (from this checkout's origin)"
+  echo "           built by that repository's ci.yml on main, for commit $TAG_COMMIT"
+else
+  [ -n "$TAG" ] || warn "HEAD is not exactly a tag — ship only a tag CI passed (ops/release.sh --ship)"
+  warn "artifact source: ${SOURCE} — NOT the released, attested tarball; nothing checks who built it"
+fi
 gate "Is HEAD the commit you intend to ship?"
 
 # ──────────────────── 2. remote preflight ─────────────────────
@@ -442,13 +533,50 @@ if [ -n "$TUNNEL_UNIT" ]; then
 fi
 
 # ───────────────────────── 3. build ───────────────────────────
-say "3. Build (linux-x64)"
-if [ "$SKIP_BUILD" -eq 0 ]; then
-  if [ "$DRY_RUN" -eq 1 ]; then warn "dry-run: skipping actual build"; else sh ops/publish.sh; fi
-else
-  warn "--skip-build: using newest existing artifact"
-fi
-ART="$(ls -t artifacts/knapper-*-linux-x64.tar.gz 2>/dev/null | head -1 || true)"
+say "3. Artifact (linux-x64)"
+case "$SOURCE" in
+  release)
+    # Read-only everywhere but artifacts/ on this machine, so it runs under
+    # --dry-run too: a dry run that cannot say WHAT would be installed has
+    # checked the easy half.
+    RELDIR="artifacts/release/$TAG"
+    mkdir -p "$RELDIR"
+    ASSETS="$(gh release view "$TAG" --repo "$REL_HOST/$REL_REPO" --json assets --jq '.assets[].name')" \
+      || die "no release $TAG on $REL_HOST/$REL_REPO (or gh cannot reach it) — release.yml publishes it when the tag is pushed; check 'gh run list --workflow release.yml'"
+    # shellcheck disable=SC2086  # one asset name per word; names are validated in release_asset
+    TARBALL="$(release_asset "$TAG" "$TAG_COMMIT" $ASSETS)" || die "$TARBALL"
+    gh release download "$TAG" --repo "$REL_HOST/$REL_REPO" --dir "$RELDIR" --clobber \
+      --pattern "$TARBALL" --pattern "$TARBALL.sha256" --pattern "$TARBALL.sigstore.jsonl" \
+      || die "download of release $TAG failed"
+    ok "fetched   $TARBALL (+ .sha256, .sigstore.jsonl)"
+    ( cd "$RELDIR" && shasum -a 256 -c "$TARBALL.sha256" >/dev/null ) \
+      || die "sha256 of $TARBALL does not match the published $TARBALL.sha256"
+    ok "sha256 matches the published checksum"
+    # Every flag is load-bearing (runbook §10): --cert-identity is the EXACT
+    # workflow (gh's other workflow flag matches by prefix); --source-digest binds
+    # the build to THIS tag's commit — every push to main is signed, so
+    # without it an older build verifies just as well; and release_asset has
+    # already refused a digest that is not 40 hex, because gh skips the check
+    # for an empty one.
+    gh attestation verify "$RELDIR/$TARBALL" \
+      --bundle "$RELDIR/$TARBALL.sigstore.jsonl" \
+      --repo "$REL_REPO" \
+      --cert-identity "https://$REL_HOST/$REL_REPO/.github/workflows/ci.yml@refs/heads/main" \
+      --source-ref refs/heads/main --source-digest "$TAG_COMMIT" \
+      --deny-self-hosted-runners >/dev/null \
+      || die "attestation verify FAILED for $TARBALL — it was not built by ci.yml on main from commit $TAG_COMMIT. Do not install it."
+    ok "attestation verified: ci.yml on main, commit ${TAG_COMMIT:0:12}, hosted runner"
+    ART="$RELDIR/$TARBALL"
+    ;;
+  build)
+    if [ "$DRY_RUN" -eq 1 ]; then warn "dry-run: skipping actual build"; else sh ops/publish.sh; fi
+    ART="$(ls -t artifacts/knapper-*-linux-x64.tar.gz 2>/dev/null | head -1 || true)"
+    ;;
+  existing)
+    warn "--skip-build: using newest existing artifact"
+    ART="$(ls -t artifacts/knapper-*-linux-x64.tar.gz 2>/dev/null | head -1 || true)"
+    ;;
+esac
 [ -n "$ART" ] || die "no artifact in artifacts/"
 NEW_VER="$(basename "$ART" | sed 's/^knapper-//; s/-linux-x64\.tar\.gz$//')"
 case "$NEW_VER" in *.dirty*) die "artifact is a .dirty build — refuse" ;; esac

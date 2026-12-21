@@ -190,6 +190,65 @@ direct=$(grep -nE '(^|[^a-z_])ssh -' "$SCRIPT" | grep -vE '^[0-9]+: *#' \
     | grep -vE '^[0-9]+:(ct|ct_stdin|mon)\(\) +\{ ssh ' || true)
 [ -z "$direct" ] || fail "ssh called directly, bypassing ct/ct_stdin/mon: $direct"
 
+# ── where releases come from: this checkout's origin, never a written host ──
+for url in 'https://git.example.com/owner/name.git' 'https://git.example.com/owner/name' \
+           'git@git.example.com:owner/name.git' 'ssh://git@git.example.com/owner/name.git'; do
+    out=$(lib "release_source '$url'" || true)
+    [ "$out" = "git.example.com owner/name" ] || fail "release_source '$url' → '$out'"
+done
+# Anything that is not HOST/OWNER/NAME refuses: the result is interpolated
+# into the certificate identity the attestation is checked against.
+for url in '' '/srv/git/name.git' 'https://git.example.com/name' 'https://git.example.com/a/b/c' \
+           'https://git.example.com/owner/na me' 'file:///srv/name'; do
+    out=$(lib "release_source '$url' && echo ACCEPTED" || true)
+    case "$out" in *ACCEPTED*) fail "release_source accepted '$url' → $out" ;; esac
+done
+
+# ── the release asset is bound to the tag BEFORE anything is downloaded ─────
+C=0123456789abcdef0123456789abcdef01234567
+T=knapper-1.2.3+g0123456-linux-x64.tar.gz
+out=$(lib "release_asset v1.2.3 $C $T $T.sha256 $T.sigstore.jsonl" || true)
+[ "$out" = "$T" ] || fail "a well-formed release did not yield its tarball: $out"
+
+refuses() { # refuses <what> <expected fragment> <release_asset args...>
+    _what=$1; _frag=$2; shift 2
+    out=$(lib "release_asset $* && echo ACCEPTED" || true)
+    case "$out" in *ACCEPTED*) fail "$_what was accepted: $out" ;; esac
+    case "$out" in *"$_frag"*) ;; *) fail "$_what was refused without saying why ('$_frag'): $out" ;; esac
+}
+# The commit. gh SKIPS the digest check when --source-digest is empty, so an
+# unresolved tag would verify any main build ever signed (measured: exit 0).
+refuses "an EMPTY tag commit"     "40-hex" "v1.2.3 '' $T $T.sha256 $T.sigstore.jsonl"
+refuses "a SHORT tag commit"      "40-hex" "v1.2.3 0123456 $T $T.sha256 $T.sigstore.jsonl"
+refuses "an uppercase tag commit" "40-hex" "v1.2.3 0123456789ABCDEF0123456789ABCDEF01234567 $T $T.sha256 $T.sigstore.jsonl"
+# The tag.
+refuses "a non-release tag" "not a release tag" "nightly $C $T $T.sha256 $T.sigstore.jsonl"
+refuses "a pre-release tag" "not a release tag" "v1.2.3-rc1 $C $T $T.sha256 $T.sigstore.jsonl"
+# The tarball: the tag's version, built from the tag's commit, exactly one.
+O=knapper-1.2.3+gfffffff-linux-x64.tar.gz
+refuses "a tarball built from ANOTHER commit" "not the tag's commit" "v1.2.3 $C $O $O.sha256 $O.sigstore.jsonl"
+V=knapper-1.2.4+g0123456-linux-x64.tar.gz
+refuses "a tarball of ANOTHER version" "0 tarball(s)" "v1.2.3 $C $V $V.sha256 $V.sigstore.jsonl"
+refuses "TWO tarballs for one tag" "2 tarball(s)" "v1.2.3 $C $T $O $T.sha256 $T.sigstore.jsonl"
+refuses "a .dirty build" "not the tag's commit" "v1.2.3 $C knapper-1.2.3+g0123456.dirty-linux-x64.tar.gz x y"
+refuses "a build ref shorter than 7" "not the tag's commit" "v1.2.3 $C knapper-1.2.3+g01-linux-x64.tar.gz x y"
+# Its checksum and its bundle: without the bundle there is nothing to verify.
+refuses "a release with no checksum" "no $T.sha256" "v1.2.3 $C $T $T.sigstore.jsonl"
+refuses "a release with no bundle" "no $T.sigstore.jsonl" "v1.2.3 $C $T $T.sha256"
+refuses "another tarball's bundle" "no $T.sigstore.jsonl" "v1.2.3 $C $T $T.sha256 $O.sigstore.jsonl"
+
+# ── the verify command keeps every load-bearing flag ────────────────────────
+# Each one closes a measured hole (runbook §10); a "simplification" that drops
+# one still exits 0 on a good release, so only this notices.
+for flag in -- '--bundle' '--cert-identity' '--source-digest "$TAG_COMMIT"' '--source-ref refs/heads/main' '--deny-self-hosted-runners'; do
+    [ "$flag" = -- ] && continue
+    grep -Fq -- "$flag" "$SCRIPT" || fail "deploy.sh's attestation verify lost $flag"
+done
+grep -q -- '--signer-workflow' "$SCRIPT" && fail "deploy.sh uses --signer-workflow, which matches by PREFIX — the exact --cert-identity is the check"
+# The default source is the release; the two escape hatches are mutually exclusive.
+out=$(bash "$SCRIPT" --skip-build --build-local 2>&1); rc=$?
+[ "$rc" -eq 2 ] || fail "--skip-build with --build-local exited $rc, expected 2: $out"
+
 # ── config loading ──────────────────────────────────────────────────────────
 out=$(KNAPPER_DEPLOY_ENV="$TMPROOT/absent.env" lib 'load_config' || true)
 case "$out" in *"no deploy config"*) ;; *) fail "a missing config file must stop the run: $out" ;; esac

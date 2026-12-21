@@ -38,11 +38,11 @@
 # Requires `gh` authenticated and the current branch to be main.
 # --yes skips the confirmation prompt.
 #
-# What this script does NOT do: build or ship anything. Knapper's artifact is a
-# tarball built by ops/publish.sh and installed by hand (ops/ct106-runbook.md),
-# so publishing stays a deliberate act. Build it AFTER tagging, from the clean
-# tagged tree — that is what makes the artifact name and the version the service
-# reports say "v0.2.0" rather than "0.2.0+g<sha>.dirty".
+# What this script does NOT do: build or install anything. The tag push makes
+# release.yml publish the tarball CI already built and attested for that
+# commit; installing it stays a deliberate act (ops/deploy.sh, from a clean
+# checkout of the tag — it fetches and verifies that release asset;
+# ops/ct106-runbook.md §10).
 
 set -euo pipefail
 
@@ -176,11 +176,12 @@ the tarball ci.yml built, tested and attested for that commit on main:
 Deploy (ops/ct106-runbook.md §10; ops/deploy.sh is the guided run):
 
     git checkout ${TAG} && git status --porcelain    # must print NOTHING
-    ops/deploy.sh --dry-run && ops/deploy.sh         # builds via ops/publish.sh, installs, verifies
+    ops/deploy.sh --dry-run && ops/deploy.sh         # fetches + verifies that release, installs, verifies
     knapper verify --url https://<host>/ --expect-version ${NEW_VERSION}
 
-Build from the clean tagged tree: a dirty tree stamps the artifact AND the
-running service '.dirty', and --expect-version ${NEW_VERSION} refuses it.
+deploy.sh installs the release asset, checked against ${TAG}'s commit. With
+--build-local it builds the tree instead: a dirty tree stamps the artifact AND
+the running service '.dirty', and --expect-version ${NEW_VERSION} refuses it.
 EOF
 }
 

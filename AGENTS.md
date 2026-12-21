@@ -95,9 +95,14 @@ The tag push runs `release.yml`, which publishes GitHub Release `v0.2.0`
 carrying `knapper-0.2.0+g<sha>-linux-x64.tar.gz` and its `.sha256` — the
 tarball `ci.yml` built, tested and attested on main for that commit. Then
 runbook §10: record the running version, install, and prove the restart took
-with `knapper verify --url … --expect-version 0.2.0`. (`ops/deploy.sh` still
-builds its own artifact from a clean checkout of the tag with
-`ops/publish.sh`; consuming the release asset is the next step.)
+with `knapper verify --url … --expect-version 0.2.0`. `ops/deploy.sh`, run
+from a clean checkout of the tag, fetches that release asset and installs it
+only after three checks: the name carries the tag's version and commit, the
+sha256 matches, and `gh attestation verify` passes against the tag's commit.
+The attestation flags are each load-bearing and pinned by
+`tests/shell/test_deploy.sh`; the one that fails silently is
+`--source-digest`, which gh skips when empty, so the script refuses a commit
+that is not 40 hex. `--build-local` is the escape hatch (`ops/publish.sh`).
 
 - **A release asset is PROMOTED, never rebuilt.** `release.yml` builds
   nothing: it downloads the `knapper-linux-x64` artifact from the successful
