@@ -1,0 +1,18 @@
+# /etc/knapper-update.conf — knapper-update.sh configuration (the service host).
+# Sourced as shell by a root process: keep it root-owned, mode 644 or tighter.
+# Nothing in it is secret; the updater uses no token.
+
+# Where releases come from: OWNER/NAME of the repository whose GitHub Releases
+# this host installs. Required. It is also the identity the build attestation
+# is checked against, so a fork's releases only verify if this names the fork.
+UPDATE_REPO=owner/knapper
+
+# Who hears when the verdict CHANGES (a candidate appeared, a refusal appeared
+# or cleared). Empty = journal only. One mail per change, never a daily repeat.
+UPDATE_MAILTO=alerts@example.com
+
+# Defaults shown.
+#UPDATE_API=https://api.github.com
+#UPDATE_WEB=https://github.com
+#UPDATE_CURL_TIMEOUT=30
+#UPDATE_DOWNLOAD_TIMEOUT=600

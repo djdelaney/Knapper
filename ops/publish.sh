@@ -59,6 +59,11 @@ chmod +x "$STAGE/ops/site-conf.sh"
 # rollback. It runs on the host, from the release it ships in.
 cp ops/activate-release.sh "$STAGE/ops/"
 chmod +x "$STAGE/ops/activate-release.sh"
+# The unattended updater (report mode) and its config template. Runs on the
+# host from the release that is running, so it travels with every release.
+cp ops/knapper-update.sh "$STAGE/ops/"
+chmod +x "$STAGE/ops/knapper-update.sh"
+cp -R ops/update "$STAGE/ops/update"
 # Reads THIS unit's journal, so it has to travel with the deployment for the
 # same reason check-installed.sh does. The journal is the only continuous
 # telemetry covering every client surface, and the only record of cloud
@@ -96,6 +101,10 @@ for required in \
     ./ops/check-installed.sh \
     ./ops/site-conf.sh \
     ./ops/activate-release.sh \
+    ./ops/knapper-update.sh \
+    ./ops/update/knapper-update.conf.example \
+    ./ops/systemd/knapper-update.service.example \
+    ./ops/systemd/knapper-update.timer.example \
     ./ops/call-economics.sh \
     ./ops/logrotate/knapper-sync-log \
     ./ops/systemd/knapper.service \

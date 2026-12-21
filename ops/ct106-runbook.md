@@ -1944,3 +1944,75 @@ What is different about this one upgrade:
   of its own.
 
 After this, every upgrade is §10.2 and every rollback is §10.4.
+
+### 10.7 Unattended patch updates — report mode
+
+`ops/knapper-update.sh` runs ON the CT, from the running release, and answers
+one question: is there a newer PATCH of the running minor that this host could
+take with nobody watching? **In this release it only answers.** It installs
+nothing, moves no link, touches no unit and restarts nothing; `--apply` is
+refused. Its one footprint outside its own state directory is the candidate's
+`doctor`, which probes the vault root for writability exactly as a routine
+`doctor` does (the directory's mtime moves; no file is left). The point of running the verdict for a while before giving it hands
+is that every refusal below is one a person would otherwise meet at 08:30 with
+the service already down.
+
+What it proves before it says "would install" — each is a refusal on failure:
+
+| Stage | Check |
+|---|---|
+| Host | `/health` ok, no conflict files, mutations allowed; `current` is the per-release layout (§10.6) and names the running version; `/etc` matches the RUNNING release (`check-installed.sh` exit 0) |
+| Candidate | highest published non-draft, non-prerelease `vMAJOR.MINOR.PATCH` of the SAME minor; tag resolves to a full 40-hex commit that is on `main`; exactly one tarball built from that commit, with `.sha256` and `.sigstore.jsonl`; sha256 matches; `gh attestation verify` passes with the same flags as §10.2; the unpacked CLI reports the version in the tarball's name |
+| A patch in fact | the candidate's own `check-installed.sh` exits 0 against this `/etc`; its `ops/monitor/` is byte-identical to the running release's; its `doctor` passes with the running service's environment |
+
+A newer MINOR is mentioned and never taken: it may change units, and that is
+§10.2 with a person reading the diff. The last stage is the release rule
+(`ops/release-rule.sh`) enforced a second time, by the host that would pay for
+a release that slipped past it.
+
+**One-time setup.** Everything here is a file you install by hand, like the
+other units; none of it is done by `ops/deploy.sh`.
+
+1. `gh` on the CT, from GitHub's own apt source. Debian 13's packaged `gh` is
+   too old to verify attestations offline with a bundle. No `gh auth login`:
+   the updater is tokenless and gives `gh` a private `HOME` under its state
+   directory.
+2. Configuration and units:
+
+   ```sh
+   pct exec 106 -- cp /opt/knapper/current/ops/update/knapper-update.conf.example /etc/knapper-update.conf
+   pct exec 106 -- "${EDITOR:-vi}" /etc/knapper-update.conf        # UPDATE_REPO, UPDATE_MAILTO
+   pct exec 106 -- cp /opt/knapper/current/ops/systemd/knapper-update.service.example /etc/systemd/system/knapper-update.service
+   pct exec 106 -- cp /opt/knapper/current/ops/systemd/knapper-update.timer.example   /etc/systemd/system/knapper-update.timer
+   pct exec 106 -- systemctl daemon-reload
+   ```
+
+   Install both unit files UNCHANGED. The updater refuses while `/etc` differs
+   from the running release, and an edited copy of its own timer is such a
+   difference. The shipped window is 08:30–09:00 UTC.
+3. Run it once by hand, read the report, and only then enable the timer:
+
+   ```sh
+   pct exec 106 -- sh /opt/knapper/current/ops/knapper-update.sh --no-mail; echo "exit $?"
+   pct exec 106 -- systemctl enable --now knapper-update.timer
+   ```
+
+**Reading it.** Every run prints the full report to the journal
+(`journalctl -u knapper-update.service`). Mail goes to `UPDATE_MAILTO` only
+when the verdict CHANGES — a candidate appeared, a refusal appeared or
+changed, it cleared — never the same answer twice.
+
+| Exit | Meaning | Unit |
+|---|---|---|
+| 0 | up to date, or a candidate that passed everything (`WOULD INSTALL …`) | ok |
+| 1 | refused: a person is needed, and the report's `REFUSED` line says why | **failed** |
+| 3 | could not find out (GitHub unreachable, a download failed); the previous verdict stands and nothing is mailed | ok |
+| 2 | usage or configuration | failed |
+
+State lives in `/var/lib/knapper-update/`: the downloaded candidate (kept
+between runs so an unchanged answer costs no download; anything for an older
+tag is dropped), the last verdict, and the output of the last
+`check-installed.sh`, attestation check and `doctor`, which a refusal points
+at by name. It is never under `/tmp` — on an LXC that is RAM.
+
+While this is report-only, a `WOULD INSTALL` is acted on with §10.2 as before.
