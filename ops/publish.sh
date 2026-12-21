@@ -125,6 +125,7 @@ ops/ct106-runbook.md
 ops/deploy.env.example
 ops/deploy.sh
 ops/publish.sh
+ops/release-rule.sh
 ops/release.sh
 ops/runbook-lint.sh
 ops/version.sh
