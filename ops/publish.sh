@@ -50,6 +50,11 @@ chmod +x "$STAGE/ops/sync-heartbeat.sh"
 # shipped?" — so it has to travel in the artifact it checks.
 cp ops/check-installed.sh "$STAGE/ops/"
 chmod +x "$STAGE/ops/check-installed.sh"
+# Its companion for the site drop-in (knapper.service.d/site.conf): prints the
+# drop-in a deployment needs and proves unit + drop-in match the RUNNING
+# service. It reads the host's /etc and /proc, so it travels too.
+cp ops/site-conf.sh "$STAGE/ops/"
+chmod +x "$STAGE/ops/site-conf.sh"
 # Reads THIS unit's journal, so it has to travel with the deployment for the
 # same reason check-installed.sh does. The journal is the only continuous
 # telemetry covering every client surface, and the only record of cloud
@@ -85,9 +90,11 @@ for required in \
     ./cli/knapper \
     ./ops/sync-heartbeat.sh \
     ./ops/check-installed.sh \
+    ./ops/site-conf.sh \
     ./ops/call-economics.sh \
     ./ops/logrotate/knapper-sync-log \
     ./ops/systemd/knapper.service \
+    ./ops/systemd/knapper.service.d/site.conf.example \
     ./ops/systemd/knapper-commit.service \
     ./ops/systemd/knapper-commit.timer \
     ./ops/systemd/knapper-heartbeat.service \

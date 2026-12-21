@@ -244,20 +244,119 @@ run_check
 printf '%s' "$OUT" | grep -q 'postgresql' && fail "an unrelated host unit was reported as an orphan"
 
 # ---- 6d. a drop-in directory overriding a shipped unit is reported -------
-# The subtlest of the set: knapper.service reports identical, and systemd is
-# running it with an override the report never mentioned. "Identical unit + a
-# drop-in nobody mentioned" is a configuration nobody has read whole.
+# The subtlest of the set: the unit reports identical, and systemd is running
+# it with an override the report never mentioned. "Identical unit + a drop-in
+# nobody mentioned" is a configuration nobody has read whole.
 new_case dropin
+printf 'a\n' > "$SHIPPED/knapper-commit.service"
+cp "$SHIPPED/knapper-commit.service" "$ETC/knapper-commit.service"
+mkdir -p "$ETC/knapper-commit.service.d"
+printf '[Service]\nEnvironment=Lint__BaselinePath=/elsewhere\n' > "$ETC/knapper-commit.service.d/override.conf"
+run_check
+[ "$STATUS" -eq 1 ] || fail "an override drop-in exited $STATUS, expected 1"
+printf '%s' "$OUT" | grep -q 'knapper-commit.service.d: OVERRIDE DIR' || fail "an override drop-in was not reported"
+printf '%s' "$OUT" | grep -q 'override.conf' || fail "the drop-in's contents were not named"
+# And the unit it overrides is still reported on its own terms.
+printf '%s' "$OUT" | grep -q 'knapper-commit.service: identical' || fail "the overridden unit lost its own line"
+
+# ---- 6d-site. the SITE drop-in is the one override that is expected ------
+# knapper.service.d/site.conf holds a deployment's own values, so the unit can
+# be installed exactly as shipped. It must not cost the exit code — an
+# unattended updater reads anything but 0 as "needs a person" — and it must
+# still be NAMED, because an override the report is silent about is the 6d
+# failure with a friendlier filename.
+new_case site_dropin
 printf 'a\n' > "$SHIPPED/knapper.service"
 cp "$SHIPPED/knapper.service" "$ETC/knapper.service"
 mkdir -p "$ETC/knapper.service.d"
+printf '# ours\n[Service]\nEnvironment=Mcp__VaultName=Notes\nEnvironment="Conventions__Style=a b c"\n' > "$ETC/knapper.service.d/site.conf"
+run_check
+[ "$STATUS" -eq 0 ] || fail "a well-formed site drop-in exited $STATUS, expected 0"
+printf '%s' "$OUT" | grep -q 'knapper.service.d/site.conf: site drop-in — 2 Environment= line' || fail "the site drop-in was not named with its line count"
+printf '%s' "$OUT" | grep -q 'OVERRIDE\|ORPHANED' && fail "a well-formed site drop-in was reported as an override or orphan"
+
+# The expectation covers site.conf and nothing else in that directory. A
+# second drop-in beside it is exactly as unaccounted-for as it always was.
+new_case site_dropin_plus_stranger
+printf 'a\n' > "$SHIPPED/knapper.service"
+cp "$SHIPPED/knapper.service" "$ETC/knapper.service"
+mkdir -p "$ETC/knapper.service.d"
+printf '[Service]\nEnvironment=Mcp__VaultName=Notes\n' > "$ETC/knapper.service.d/site.conf"
 printf '[Service]\nEnvironment=Sync__MaxAgeSeconds=99999\n' > "$ETC/knapper.service.d/override.conf"
 run_check
-[ "$STATUS" -eq 1 ] || fail "an override drop-in exited $STATUS, expected 1"
-printf '%s' "$OUT" | grep -q 'knapper.service.d: OVERRIDE DIR' || fail "an override drop-in was not reported"
-printf '%s' "$OUT" | grep -q 'override.conf' || fail "the drop-in's contents were not named"
-# And the unit it overrides is still reported on its own terms.
+[ "$STATUS" -eq 1 ] || fail "a stray drop-in beside site.conf exited $STATUS, expected 1"
+printf '%s' "$OUT" | grep -q 'knapper.service.d/override.conf: OVERRIDE' || fail "a stray drop-in beside site.conf was not reported"
 printf '%s' "$OUT" | grep -q 'knapper.service: identical' || fail "the overridden unit lost its own line"
+
+# ...and it covers ENVIRONMENT and nothing else in that file. A site.conf that
+# loosens the hardening or replaces ExecStart is a second unit hiding behind
+# the word "site", under a report calling knapper.service identical.
+for directive in 'ReadWritePaths=/etc' 'ExecStart=/bin/other' 'UnsetEnvironment=Sync__Mode' 'EnvironmentFile=/root/x'; do
+    new_case site_dropin_bad
+    rm -rf "$ETC/knapper.service.d"
+    printf 'a\n' > "$SHIPPED/knapper.service"
+    cp "$SHIPPED/knapper.service" "$ETC/knapper.service"
+    mkdir -p "$ETC/knapper.service.d"
+    printf '[Service]\nEnvironment=Mcp__VaultName=Notes\n%s\n' "$directive" > "$ETC/knapper.service.d/site.conf"
+    run_check
+    [ "$STATUS" -eq 1 ] || fail "site.conf carrying '$directive' exited $STATUS, expected 1"
+    printf '%s' "$OUT" | grep -Fq "$directive" || fail "site.conf's '$directive' line was not shown"
+    printf '%s' "$OUT" | grep -q 'HOLDS MORE THAN ENVIRONMENT' || fail "site.conf carrying '$directive' was not called out"
+done
+
+# Half a migration: the drop-in exists AND the unit still carries edits. The
+# unmigrated summary ("the expected state of a configured deployment") must
+# not be printed here — with a drop-in present, a differing unit is never the
+# expected state, and the same key may now be set in two places.
+new_case site_dropin_half
+printf '#Environment=Mcp__AllowedHosts__0=mcp.example.com\n' > "$SHIPPED/knapper.service"
+printf 'Environment=Mcp__AllowedHosts__0=real.example.com\n' > "$ETC/knapper.service"
+mkdir -p "$ETC/knapper.service.d"
+printf '[Service]\nEnvironment=Mcp__VaultName=Notes\n' > "$ETC/knapper.service.d/site.conf"
+run_check
+[ "$STATUS" -eq 1 ] || fail "a half-migrated deployment exited $STATUS, expected 1"
+printf '%s' "$OUT" | grep -q 'differ while a site drop-in is installed' || fail "a half-migrated deployment was not named as one"
+printf '%s' "$OUT" | grep -q 'expected state' && fail "a half-migrated deployment was told it is in the expected state"
+
+# Without a drop-in the same diff is the pre-0.18.0 state: still exit 1, still
+# classified, and now pointed at the way out.
+new_case unmigrated
+printf '#Environment=Mcp__AllowedHosts__0=mcp.example.com\n' > "$SHIPPED/knapper.service"
+printf 'Environment=Mcp__AllowedHosts__0=real.example.com\n' > "$ETC/knapper.service"
+run_check
+[ "$STATUS" -eq 1 ] || fail "an unmigrated deployment exited $STATUS, expected 1"
+printf '%s' "$OUT" | grep -q 'site-conf.sh plan' || fail "an unmigrated deployment was not pointed at site-conf.sh plan"
+
+# An empty knapper.service.d overrides nothing and is not the site drop-in.
+new_case site_dropin_empty
+printf 'a\n' > "$SHIPPED/knapper.service"
+cp "$SHIPPED/knapper.service" "$ETC/knapper.service"
+mkdir -p "$ETC/knapper.service.d"
+run_check
+[ "$STATUS" -eq 0 ] || fail "an empty knapper.service.d exited $STATUS, expected 0"
+printf '%s' "$OUT" | grep -q 'empty override directory' || fail "an empty knapper.service.d was not mentioned"
+
+# ---- 6d-real. the files this repository actually ships -------------------
+# The arrangement only holds if the shipped unit carries no site placeholders
+# (or the next person "fills them in" there) and the shipped template obeys
+# the rule the report enforces on the installed copy.
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+if grep -n '^[[:space:]]*#[[:space:]]*Environment=' "$REPO/ops/systemd/knapper.service"; then
+    fail "ops/systemd/knapper.service carries a commented-out Environment= line — optional settings live in knapper.service.d/site.conf.example"
+fi
+[ -f "$REPO/ops/systemd/knapper.service.d/site.conf.example" ] || fail "ops/systemd/knapper.service.d/site.conf.example is missing"
+# Install the real units and the real template with EVERY example line
+# switched on: the fullest site.conf the template can produce must pass.
+new_case real_tree
+cp "$REPO"/ops/systemd/*.service "$REPO"/ops/systemd/*.timer "$SHIPPED/"
+cp "$REPO"/ops/systemd/*.service "$REPO"/ops/systemd/*.timer "$ETC/"
+mkdir -p "$SHIPPED/knapper.service.d" "$ETC/knapper.service.d"
+cp "$REPO/ops/systemd/knapper.service.d/site.conf.example" "$SHIPPED/knapper.service.d/"
+sed 's/^#Environment=/Environment=/' "$REPO/ops/systemd/knapper.service.d/site.conf.example" > "$ETC/knapper.service.d/site.conf"
+run_check
+[ "$STATUS" -eq 0 ] || fail "the shipped units + the shipped template (all lines on) exited $STATUS, expected 0: $OUT"
+printf '%s' "$OUT" | grep -q 'site.conf: site drop-in' || fail "the shipped template, installed, was not recognised as the site drop-in"
+printf '%s' "$OUT" | grep -q 'site.conf.example' && fail "the shipped template was reported as a file to install"
 
 # ---- 6e. an orphaned logrotate drop-in is reported too -------------------
 new_case orphan_logrotate

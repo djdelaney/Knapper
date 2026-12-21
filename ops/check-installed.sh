@@ -29,26 +29,26 @@
 # Exit codes, ordered by how much they should worry you:
 #
 #   0  every shipped file is installed and identical, and /etc holds nothing
-#      this release does not account for — nothing to do. Reachable on a FRESH
-#      box only: once a deployment is configured, knapper.service differs
-#      forever (see 1), so a live CT can never print this and an operator
-#      waiting for it is waiting for something that cannot arrive.
+#      this release does not account for — nothing to do. This is the NORMAL
+#      state of a configured deployment since 0.18.0: its site values live in
+#      the drop-in knapper.service.d/site.conf, which no release ships and
+#      this report names without counting (it is checked for holding
+#      Environment= lines only). An unattended updater can therefore treat
+#      anything but 0 as "needs a person".
 #   1  some installed file DIFFERS, or /etc holds something ORPHANED or an
-#      override drop-in. Read each one. knapper.service legitimately differs
-#      forever: /etc carries THIS deployment's edits (AllowedHosts, the Access
-#      AUD, Sync__MaxAgeSeconds, Sync__MaxFileBytes, Vault__ArchivedPrefixes__*,
-#      the transfer-grant settings)
-#      and copying the shipped
-#      unit over them reverts them all at once, silently, into a service that
-#      still starts. Every state at this level means "a human decides", not
-#      "wrong" — and nothing here is ever removed for you: /etc is
-#      authoritative, and an orphan may be deliberate.
-#      Because 1 is permanent, the exit CODE cannot tell the expected two
-#      files from a real change: the SUMMARY at the bottom does that, and it
-#      is the line to read first. It reports what the line classifier
-#      recognised and what it did not — never that the recognised ones are
-#      fine, which would be a safety claim resting on SITE_KEYS being
-#      complete, and SITE_KEYS is deliberately allowed not to be.
+#      override drop-in other than the site one. Read each one. Every state at
+#      this level means "a human decides", not "wrong" — and nothing here is
+#      ever removed for you: /etc is authoritative, and an orphan may be
+#      deliberate.
+#      A deployment that still keeps its site values edited INTO
+#      knapper.service (every one before 0.18.0) sits here permanently: the
+#      unit differs by those edits, and copying the shipped unit over them
+#      reverts them all at once, silently, into a service that still starts.
+#      For that state the SUMMARY at the bottom is the line to read first. It
+#      reports what the line classifier recognised and what it did not — never
+#      that the recognised ones are fine, which would be a safety claim resting
+#      on SITE_KEYS being complete, and SITE_KEYS is deliberately allowed not
+#      to be. `site-conf.sh plan` prints the drop-in that ends that state.
 #   2  something shipped is NOT INSTALLED, or this script could not do its job.
 #      This is the one that is never expected: a release that adds a unit
 #      installs nothing by itself, and the missing unit is invisible until the
@@ -89,14 +89,17 @@ fi
 DIFFERS=0
 MISSING=0
 ORPHANED=0
+# Set when knapper.service.d/site.conf is present and well-formed.
+SITE_DROPIN=0
 # Files carrying at least one differing line that matched NO known site-config
 # key. Only ever counts what the classifier did not recognise — never asserts
 # that the recognised ones are fine. See the summary at the bottom.
 UNCLASSIFIED=0
 
-# Settings /etc is authoritative for: a deployment fills these in and the
-# shipped unit carries a placeholder or a default. Used ONLY to classify the
-# lines of a diff, never to suppress one.
+# Settings a deployment sets for itself. They belong in the site drop-in; a
+# deployment that predates it has them edited into knapper.service instead,
+# and this list exists to read THAT diff. Used ONLY to classify the lines of a
+# diff, never to suppress one.
 #
 # ⚠️ This list is allowed to be incomplete, and the direction of its
 # incompleteness is the whole reason it is safe: a key missing from it lands in
@@ -227,6 +230,60 @@ fi
 # finishes reading. Names are NOT prescriptive about removal — /etc is
 # authoritative, an orphan may be a deliberate local unit, and the decision is
 # the operator's.
+# knapper.service.d/ is where a deployment's own values live: site.conf, which
+# no release ships. It is the one override this report expects, so it is named
+# and NOT counted — but only while it is what it claims to be. Two things keep
+# it honest:
+#   - only site.conf. Any other file in the directory is an override nobody
+#     accounted for, exactly as before.
+#   - only Environment= lines. A site.conf that set ExecStart= or loosened
+#     ReadWritePaths= would be a second unit hiding behind the word "site",
+#     under a report that called knapper.service identical. That is counted.
+# Its VALUES are not judged here — there is nothing to compare them with, and
+# `site-conf.sh check` is the proof that unit + drop-in give the service the
+# environment it is actually running with.
+site_dropin() {
+    _sd="$1"
+    _seen=0
+    for _sf in "$_sd"/* "$_sd"/.[!.]*; do
+        [ -e "$_sf" ] || continue
+        _seen=1
+        _sn=$(basename "$_sf")
+        if [ "$_sn" != site.conf ]; then
+            echo "=== knapper.service.d/$_sn: OVERRIDE — a drop-in for knapper.service that is not"
+            echo "    site.conf, shipped by no file in this release. systemd applies every *.conf here"
+            echo "    on top of the unit. Site values go in site.conf; anything else is unaccounted for."
+            ORPHANED=$((ORPHANED + 1))
+            continue
+        fi
+        _other=$(awk '
+            {
+                line = $0
+                sub(/^[ \t]+/, "", line); sub(/[ \t\r]+$/, "", line)
+                if (line == "" || line ~ /^[#;]/ || line == "[Service]" || line ~ /^Environment=/) next
+                printf "        line %d: %s\n", FNR, line
+            }
+        ' "$_sf")
+        if [ -n "$_other" ]; then
+            echo "=== knapper.service.d/site.conf: SITE DROP-IN HOLDS MORE THAN ENVIRONMENT —"
+            echo "    it may carry Environment= lines only. These change the unit itself, under a"
+            echo "    report that compares knapper.service with the release and finds it identical:"
+            printf '%s\n' "$_other"
+            ORPHANED=$((ORPHANED + 1))
+            continue
+        fi
+        _envs=$(grep -cE '^[[:space:]]*Environment=' "$_sf")
+        echo "=== knapper.service.d/site.conf: site drop-in — $_envs Environment= line(s), this deployment's"
+        echo "    own values. Shipped by no release, by design, so there is nothing to compare it"
+        echo "    with; \`site-conf.sh check\` proves unit + drop-in match the running service."
+        SITE_DROPIN=1
+    done
+    if [ "$_seen" -eq 0 ]; then
+        echo "=== knapper.service.d: empty override directory — harmless, and not the site drop-in"
+        echo "    (that is knapper.service.d/site.conf)."
+    fi
+}
+
 orphan_scan() {
     _dir="$1"
     _shipped_names="$2"
@@ -243,6 +300,9 @@ orphan_scan() {
             # whole.
             if [ -d "$_found" ]; then
                 case "$_name" in
+                    knapper.service.d)
+                        site_dropin "$_found"
+                        continue ;;
                     *.d)
                         echo "=== $_name: OVERRIDE DIR — drop-ins here modify ${_name%.d}, and are shipped by"
                         echo "    no file in this release. systemd applies them on top of the unit above."
@@ -290,24 +350,33 @@ if [ "$MISSING" -ne 0 ]; then
     exit 2
 fi
 if [ "$DIFFERS" -ne 0 ] || [ "$ORPHANED" -ne 0 ]; then
-    # Exit 1 is the PERMANENT state of a configured deployment and cannot be
-    # anything else: knapper.service differs forever because /etc holds real
-    # values where the shipped unit holds placeholders, and making them
-    # identical would mean the hostname and the Access AUD living in the repo.
-    # So the exit code cannot distinguish "the expected two files" from
-    # "something changed" — only this summary can, and it is the line an
-    # operator reads first.
+    # For a deployment that keeps its site values edited INTO knapper.service
+    # (no site drop-in), exit 1 is permanent: the unit differs by those edits.
+    # The exit code then cannot distinguish "the expected file" from "something
+    # changed" — only this summary can, and it is the line an operator reads
+    # first.
     #
     # ⚠️ It says UNCLASSIFIED, not "nothing to do", and the distinction is the
     # whole reason the exit code was left alone: "no decision needed" would be
     # a safety conclusion resting on SITE_KEYS being complete, and SITE_KEYS is
     # explicitly allowed to be incomplete. This reports what the classifier
     # recognised and what it did not. It never certifies the recognised ones.
-    if [ "$DIFFERS" -ne 0 ] && [ "$UNCLASSIFIED" -eq 0 ] && [ "$ORPHANED" -eq 0 ]; then
+    #
+    # With a site drop-in present that reassurance is withheld altogether: the
+    # unit is supposed to be AS SHIPPED, so a site value still sitting in it is
+    # a half-finished migration, with the same key possibly set in two places.
+    if [ "$DIFFERS" -ne 0 ] && [ "$SITE_DROPIN" -eq 1 ]; then
+        echo "check-installed: $DIFFERS file(s) differ while a site drop-in is installed. With" >&2
+        echo "  knapper.service.d/site.conf in place every unit is installed AS SHIPPED — site" >&2
+        echo "  values go in the drop-in. Move what is left, then compare again." >&2
+    elif [ "$DIFFERS" -ne 0 ] && [ "$UNCLASSIFIED" -eq 0 ] && [ "$ORPHANED" -eq 0 ]; then
         echo "check-installed: $DIFFERS file(s) differ, 0 orphaned. Nothing UNCLASSIFIED:" >&2
         echo "  every differing line matched a known site-config key, which is the expected state" >&2
         echo "  of a configured deployment — /etc holds real values where the release ships" >&2
         echo "  placeholders. Reconcile BY HAND if that ever changes." >&2
+        echo "  To end this state: \`site-conf.sh plan\` prints the site drop-in that moves those" >&2
+        echo "  values out of the unit, after which the unit is installed as shipped and this" >&2
+        echo "  check can exit 0." >&2
     elif [ "$DIFFERS" -ne 0 ] && [ "$UNCLASSIFIED" -eq 0 ]; then
         # Same classification, but orphans are outstanding — so the reassuring
         # half is withheld. "The expected state of a configured deployment" is
@@ -329,3 +398,6 @@ if [ "$DIFFERS" -ne 0 ] || [ "$ORPHANED" -ne 0 ]; then
 fi
 echo "check-installed: every shipped unit and drop-in is installed and identical,"
 echo "                 and /etc holds nothing this release does not account for"
+if [ "$SITE_DROPIN" -eq 1 ]; then
+    echo "                 (site values: knapper.service.d/site.conf, Environment= lines only)"
+fi
