@@ -1,0 +1,24 @@
+# TEMPLATE — unattended patch updates are opt-in. To enable (runbook §10.7):
+#   cp knapper-update.service.example /etc/systemd/system/knapper-update.service
+#   cp knapper-update.timer.example   /etc/systemd/system/knapper-update.timer
+#   cp ../update/knapper-update.conf.example /etc/knapper-update.conf   # then edit
+#   systemctl daemon-reload && systemctl enable --now knapper-update.timer
+#
+# REPORT MODE: this unit changes nothing the service uses. It checks whether a
+# newer patch of the running minor exists, verifies it end to end, and says
+# what it would do — in the journal every run, by mail when the answer changes.
+[Unit]
+Description=Knapper unattended update (report mode: verifies, installs nothing)
+After=network-online.target knapper.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# From current/, so the updater that runs is always the RUNNING release's.
+ExecStart=/opt/knapper/current/ops/knapper-update.sh
+# Exit 3 is "could not find out" (GitHub unreachable): tomorrow's run answers
+# it, and a failed unit every time the network blinks teaches nobody anything.
+# Exit 1 — a refusal that needs a person — DOES fail the unit, on purpose.
+SuccessExitStatus=3
+TimeoutStartSec=30min
+Nice=10

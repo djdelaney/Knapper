@@ -1,0 +1,18 @@
+# TEMPLATE — see knapper-update.service.example. Install it UNCHANGED: the
+# updater refuses to act while /etc differs from the running release
+# (check-installed.sh), and an edited copy of this file is such a difference.
+# 08:30 UTC + up to 30 min sits after a stock Debian host's unattended apt run
+# (06:00-07:00 UTC) and a 07:30 UTC automatic reboot. A host that needs another
+# window changes it here, in the repository, as a release.
+[Unit]
+Description=Daily Knapper update check
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+RandomizedDelaySec=30min
+# Persistent on purpose: a host that was down at the scheduled time checks
+# when it comes back, instead of silently skipping a day.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
