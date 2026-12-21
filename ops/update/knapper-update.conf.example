@@ -1,6 +1,7 @@
 # /etc/knapper-update.conf — knapper-update.sh configuration (the service host).
 # Sourced as shell by a root process: keep it root-owned, mode 644 or tighter.
-# Nothing in it is secret; the updater uses no token.
+# Nothing in it is secret; the updater uses no token. (UPDATE_VERIFY_ENV names
+# a file that is secret; it is not this one.)
 
 # Where releases come from: OWNER/NAME of the repository whose GitHub Releases
 # this host installs. Required. It is also the identity the build attestation
@@ -11,7 +12,22 @@ UPDATE_REPO=owner/knapper
 # or cleared). Empty = journal only. One mail per change, never a daily repeat.
 UPDATE_MAILTO=alerts@example.com
 
+# report (default): look, verify, say what it would do. Installs nothing.
+# apply: when every check passes, install the patch — unpack beside the
+#   running release, switch, restart, then doctor + verify + check-installed —
+#   and roll back to the release that was running if any of those fails.
+#   Run in report mode until its verdicts have been right; then set this.
+UPDATE_MODE=report
+
+# Apply mode only, and required for it: how the result is PROVEN after the
+# restart. The public URL (through the tunnel and Access, not loopback), and a
+# root-only file of the credentials `knapper verify` reads from its
+# environment — the same file the runbook's §6 verify step sources.
+#UPDATE_VERIFY_URL=https://mcp.example.com/
+#UPDATE_VERIFY_ENV=/root/.knapper-verify.env
+
 # Defaults shown.
+#UPDATE_HEALTH_WAIT=60
 #UPDATE_API=https://api.github.com
 #UPDATE_WEB=https://github.com
 #UPDATE_CURL_TIMEOUT=30

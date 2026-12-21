@@ -4,11 +4,14 @@
 #   cp ../update/knapper-update.conf.example /etc/knapper-update.conf   # then edit
 #   systemctl daemon-reload && systemctl enable --now knapper-update.timer
 #
-# REPORT MODE: this unit changes nothing the service uses. It checks whether a
-# newer patch of the running minor exists, verifies it end to end, and says
-# what it would do — in the journal every run, by mail when the answer changes.
+# What it does is set by UPDATE_MODE in /etc/knapper-update.conf, NOT here:
+# this file is installed unchanged on every host. In report mode it changes
+# nothing the service uses. In apply mode it installs a verified PATCH of the
+# running minor and restarts knapper.service, rolling back if the new build
+# fails its checks. Every run is in the journal; mail goes out when the answer
+# changes.
 [Unit]
-Description=Knapper unattended update (report mode: verifies, installs nothing)
+Description=Knapper unattended patch update (mode: UPDATE_MODE in /etc/knapper-update.conf)
 After=network-online.target knapper.service
 Wants=network-online.target
 
@@ -18,7 +21,8 @@ Type=oneshot
 ExecStart=/opt/knapper/current/ops/knapper-update.sh
 # Exit 3 is "could not find out" (GitHub unreachable): tomorrow's run answers
 # it, and a failed unit every time the network blinks teaches nobody anything.
-# Exit 1 — a refusal that needs a person — DOES fail the unit, on purpose.
+# Exit 1 — a refusal, or an install that was rolled back — DOES fail the unit,
+# on purpose: both need a person.
 SuccessExitStatus=3
 TimeoutStartSec=30min
 Nice=10
