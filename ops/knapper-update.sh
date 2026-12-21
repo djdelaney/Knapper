@@ -76,6 +76,10 @@
 # Mail: one message when the VERDICT changes (a candidate appeared, it was
 # installed, a refusal appeared or changed, it cleared), never a daily repeat
 # of the same answer.
+# A newer MINOR is never taken here, so while one waits the verdict is "up to
+# date" and would mail nothing — and the fixes that follow it are patches of
+# THAT minor, which this host will not see either. So each minor is announced
+# once, by itself or in the subject of a mail going out anyway.
 # Everything is also on stdout, i.e. in the unit's journal, every run.
 #
 # Configuration: /etc/knapper-update.conf (ops/update/knapper-update.conf.example).
@@ -192,6 +196,7 @@ say()  { printf '%s\n' "$*" | tee -a "$REPORT"; }
 ok()   { say "  ok      $*"; }
 VERDICT=
 STATUS=0
+NEWER_MINOR=
 FOOTER="$MODE mode: nothing was installed, switched or restarted"
 # finish <exit> <verdict-key> <headline> — the ONE way out after the lock.
 finish() {
@@ -207,8 +212,20 @@ finish() {
         || : > "$STATE_DIR/last-notified"
     printf '%s\n' "$VERDICT" > "$STATE_DIR/last-verdict"
     _told=$(cat "$STATE_DIR/last-notified" 2>/dev/null || true)
-    if [ "$VERDICT" != "$_told" ] && notify "$3"; then
-        printf '%s\n' "$VERDICT" > "$STATE_DIR/last-notified"
+    # A waiting minor, keyed by MAJOR.MINOR: 1.5.1 is not news to somebody
+    # told about 1.5.0. It rides in the subject of a mail that is going out
+    # anyway, or gets one of its own, and is recorded like the verdict: only
+    # once a person has been told.
+    _minor=${NEWER_MINOR%.*}
+    [ "$_minor" != "$(cat "$STATE_DIR/last-minor" 2>/dev/null || true)" ] || _minor=
+    _news="$NEWER_MINOR is out and needs a guided deploy"
+    if [ "$VERDICT" != "$_told" ]; then
+        if notify "$3${_minor:+ — also, $_news}"; then
+            printf '%s\n' "$VERDICT" > "$STATE_DIR/last-notified"
+            [ -z "$_minor" ] || printf '%s\n' "$_minor" > "$STATE_DIR/last-minor"
+        fi
+    elif [ -n "$_minor" ] && notify "$_news"; then
+        printf '%s\n' "$_minor" > "$STATE_DIR/last-minor"
     fi
     exit "$STATUS"
 }

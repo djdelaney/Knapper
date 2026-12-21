@@ -1550,7 +1550,23 @@ becomes unanswerable.
 it walks §10.1–§10.3 plus the unit reconcile, a MEASURED required-environment
 gate before the restart, doctor with the running process's own environment,
 verify through the public URL, `check-installed.sh`, a forced monitor run and
-tarball retention — stopping at every human decision. Its site values (service
+tarball retention — stopping at every human decision. A release that changes
+nothing under `/etc` asks three things: is this the commit, activate, prune.
+One that changes a unit or the logrotate file asks one more: it shows the
+diff, and on `YES` backs the installed copies up to
+a dated directory under `/opt/knapper/etc-backup/` and installs the shipped
+ones. It offers that only for a file that is byte-identical to what the
+RUNNING release shipped. A file edited here, and a unit new in the release,
+is shown and left to you. A unit the running release shipped and this one
+does not is named and left installed: removing it is yours. If the backup or
+the install of any file fails, the run stops there. If the run stops before
+the switch, the replaced files go back. If a check fails after it, the script offers the rollback and
+does it only when you type `ROLLBACK`: unit files, link, restart, and proof
+that the old build answers. It undoes only its own switch: if `current` has
+moved on since (the unattended updater took a patch while the question sat
+there), it changes nothing and says so. A changed unit other than
+`knapper.service` that is running, a timer included, is named after the
+restart with the `systemctl restart` it still needs. Its site values (service
 host, public URL, monitor host, required knobs) live in the operator's
 `~/.config/knapper/deploy.env`, copied from `ops/deploy.env.example`; the script
 itself carries none, and `tests/shell/test_deploy.sh` keeps it that way. Run
@@ -1820,7 +1836,9 @@ OLD release's own report —
 `pct exec 106 -- sh /opt/knapper/current/ops/check-installed.sh` — and make
 `/etc` match it: a unit the newer release changed is reinstalled from
 `/opt/knapper/current/ops/systemd/` (patch releases never change one, so this
-only arises across a minor), and a knob added to the site drop-in for the
+only arises across a minor; `ops/deploy.sh` restores the ones it replaced when
+it does the rollback, and prints the command with the backup's path when it
+does not), and a knob added to the site drop-in for the
 newer build is removed. A config knob a release introduced is the case that
 bites: the old binary ignores it silently, and the deployment then runs with
 a setting nothing reads.
@@ -1976,8 +1994,11 @@ What it proves before it says "would install" — each is a refusal on failure:
 | Candidate | highest published non-draft, non-prerelease `vMAJOR.MINOR.PATCH` of the SAME minor; tag resolves to a full 40-hex commit that is on `main`; exactly one tarball built from that commit, with `.sha256` and `.sigstore.jsonl`; sha256 matches; `gh attestation verify` passes with the same flags as §10.2; the unpacked CLI reports the version in the tarball's name |
 | A patch in fact | the candidate's own `check-installed.sh` exits 0 against this `/etc`; its `ops/monitor/` is byte-identical to the running release's; its `doctor` passes with the running service's environment |
 
-A newer MINOR is mentioned and never taken: it may change units, and that is
-§10.2 with a person reading the diff. The last stage is the release rule
+A newer MINOR is announced and never taken: it may change units, and that is
+the guided `ops/deploy.sh` with a person reading the diff. The announcement is
+one mail per minor. Act on it reasonably soon: once a minor is out, later
+fixes are patches of THAT minor, and this host sees none of them until it is
+deployed. The last stage is the release rule
 (`ops/release-rule.sh`) enforced a second time, by the host that would pay for
 a release that slipped past it.
 
@@ -2011,7 +2032,8 @@ other units; none of it is done by `ops/deploy.sh`.
 **Reading it.** Every run prints the full report to the journal
 (`journalctl -u knapper-update.service`). Mail goes to `UPDATE_MAILTO` only
 when the verdict CHANGES — a candidate appeared, a refusal appeared or
-changed, it cleared — never the same answer twice.
+changed, it cleared — never the same answer twice, plus once for each new
+minor that is waiting.
 
 | Exit | Meaning | Unit |
 |---|---|---|

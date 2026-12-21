@@ -153,6 +153,22 @@ that is not 40 hex. `--build-local` is the escape hatch (`ops/publish.sh`).
   root would report on the wrong one; and `ops/deploy.sh` refuses to activate
   until the LOADED unit runs from `current/`, because the restart would
   otherwise bring back the old build with the link already moved.
+- **`ops/deploy.sh` replaces an `/etc` file only on PROOF nobody edited it**:
+  the installed copy must be byte-identical to what the RUNNING release
+  shipped. Comparing it with the new release alone cannot tell "the release
+  changed this" from "the operator changed this", and installing over the
+  second reverts site values into a service that still starts and passes every
+  check. A run that stops before the switch restores what it replaced, and a
+  rollback restores units AND link: the old build under new units is a state
+  no release was tested in. The rollback is offered, never automatic, and
+  undoes only this run's own switch (`--expect-current`, with the NEW
+  release's `activate-release.sh`: the old one may predate the flag). In the
+  remote commands it generates, every step that must stop the command tests
+  its own status: `set -e` ignores a failure that is not at the END of an
+  `&&` list, and "cp && cmp" with a failed cp once went on to replace the
+  unit with no backup behind it. Pinned by the generated-command and
+  whole-run cases in `tests/shell/test_deploy.sh`; the whole-run cases are
+  Linux only, so a green run on macOS has not run them.
 - **The unattended updater (`ops/knapper-update.sh`, runbook §10.7) has two
   modes, and apply is report plus hands, never report minus checks.** It runs
   on the host from the running release, takes only a higher PATCH of the
@@ -181,7 +197,10 @@ that is not 40 hex. `--build-local` is the escape hatch (`ops/publish.sh`).
   check` gates the run before and after. "Concluded" (`last-verdict`) and
   "told somebody" (`last-notified`) are separate records on purpose. Exit 1
   is a refusal or a rollback (the unit fails), exit 3 is "could not find out"
-  (quiet, previous verdict kept); it mails on a CHANGED verdict only, and a
+  (quiet, previous verdict kept); it mails on a CHANGED verdict, and once per
+  waiting MINOR (recorded only after a mail was accepted: the verdict stays
+  "up to date" while a minor waits, and every later fix is a patch of a minor
+  this host will not take, so silence there is a host quietly frozen), and a
   successful install is keyed like "up to date" so the next morning is not
   news. The unit file carries no mode: it is installed unchanged everywhere.
   `tests/shell/test_knapper_update.sh` runs every refusal in BOTH modes and

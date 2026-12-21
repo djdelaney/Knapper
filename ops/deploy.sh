@@ -58,11 +58,18 @@
 #       the same script with --previous and another restart; no snapshot is
 #       taken. Refused unless the LOADED unit runs from <install>/current/ —
 #       a unit still on the old in-place path would restart into the old build.
-#   §6  the unit diff is DERIVED from the artifact's ops/systemd/, never from a
-#       written list (an enumerated list has been wrong before, silently).
-#       Site values live in the drop-in knapper.service.d/site.conf, so every
-#       unit should read "identical"; a deployment still carrying them inside
-#       knapper.service is told how to move them (runbook §10.5).
+#       Any check that fails AFTER the switch offers the rollback and waits for
+#       the word ROLLBACK. It is never automatic: verify can fail for reasons
+#       that are not the build (a stale monitoring token), and a person is here.
+#   §6  the unit diff is DERIVED from the artifact's ops/systemd/ and
+#       ops/logrotate/, never from a written list (an enumerated list has been
+#       wrong before, silently). A file the release changed is backed up and
+#       installed after one YES, but ONLY when the installed copy is
+#       byte-identical to what the RUNNING release shipped: that comparison is
+#       the proof nobody's edit is being overwritten. Anything else — a unit
+#       edited here, a unit new in this release — is a person's, as before.
+#       Nothing to change means nothing to ask. A run that stops before the
+#       switch puts the replaced files back.
 #   §6b MEASURES the unit's environment against REQUIRED_ENV before the
 #       restart, and will not take a yes for an answer. An unset knob is
 #       invisible to every other step: the service starts, doctor is all-ok,
@@ -434,6 +441,255 @@ retention_step() {
   esac
 }
 
+# ───────────── §6: what the release changes under /etc ─────────────
+SYSTEMD_DIR=/etc/systemd/system
+LOGROTATE_DIR=/etc/logrotate.d
+
+# The remote command that classifies every shipped /etc file, one line each:
+# "<state> <kind> <name>". Args: the new release's root, the RUNNING one's.
+#   identical  installed as this release ships it
+#   update     installed exactly as the RUNNING release shipped it, and this
+#              release ships it differently: safe to replace
+#   edited     installed, and matches neither: somebody's edit (or a masked
+#              unit, or any symlink). Never replaced by this script
+#   new        not installed, and the running release did not ship it either
+#   absent     not installed, though the running release shipped it too
+#   template   an .example nobody installed here
+#   retired    installed, shipped by the RUNNING release, not by this one.
+#              Never removed by this script: whether the unit is still
+#              enabled, and what stops with it, is a person's call
+unit_plan_command() {
+  cat <<CMD
+for f in $1/ops/systemd/* $1/ops/logrotate/*; do
+  [ -f "\$f" ] || continue
+  b=\${f##*/}; k=\${f%/*}; k=\${k##*/}
+  case "\$k" in systemd) d=$SYSTEMD_DIR ;; *) d=$LOGROTATE_DIR ;; esac
+  t=\$d/\${b%.example}; o=$2/ops/\$k/\$b
+  if [ -L "\$t" ]; then s=edited
+  elif [ ! -e "\$t" ]; then
+    case "\$b" in *.example) s=template ;; *) if [ -f "\$o" ]; then s=absent; else s=new; fi ;; esac
+  elif cmp -s "\$t" "\$f"; then s=identical
+  elif [ -f "\$o" ] && cmp -s "\$t" "\$o"; then s=update
+  else s=edited
+  fi
+  echo "\$s \$k \$b"
+done
+for f in $2/ops/systemd/* $2/ops/logrotate/*; do
+  [ -f "\$f" ] || continue
+  b=\${f##*/}; k=\${f%/*}; k=\${k##*/}
+  [ ! -e "$1/ops/\$k/\$b" ] || continue
+  case "\$k" in systemd) d=$SYSTEMD_DIR ;; *) d=$LOGROTATE_DIR ;; esac
+  if [ -e "\$d/\${b%.example}" ] || [ -L "\$d/\${b%.example}" ]; then echo "retired \$k \$b"; fi
+done
+CMD
+}
+
+# Args: STATE, the plan on stdin → "kind/name" per line. A name that is not a
+# plain file name is refused: it goes into remote commands.
+units_in_state() {
+  local want=$1 state kind name
+  while read -r state kind name; do
+    [ -n "$state" ] || continue
+    [[ "$kind/$name" =~ ^(systemd|logrotate)/[A-Za-z0-9][A-Za-z0-9@._-]*$ ]] \
+      || die "unexpected file in the release's ops/: '$kind/$name'"
+    [ "$state" = "$want" ] && printf '%s/%s\n' "$kind" "$name"
+  done
+  return 0
+}
+
+# "kind/name" → where it installs.
+unit_target() {
+  local name="${1#*/}"
+  case "$1" in
+    systemd/*) printf '%s/%s\n' "$SYSTEMD_DIR" "${name%.example}" ;;
+    *) printf '%s/%s\n' "$LOGROTATE_DIR" "${name%.example}" ;;
+  esac
+}
+
+# Remote command: back every target up (all of them, proven, before the first
+# is replaced), then install. Each replacement is a rename, so a unit is never
+# half-written. Args: release root, OLD release root, backup dir, kind/name...
+# "Still as the running release shipped it" is re-checked here, because the
+# plan was made before a prompt somebody may have sat at for an hour.
+units_install_command() {
+  local from=$1 old=$2 bak=$3 u t; shift 3
+  # Every step ends the command by its OWN test. `set -e` is not enough: it
+  # ignores a failure anywhere but the end of an && list, so "cp && cmp" with
+  # a failed cp would carry on to the replacement with no backup behind it.
+  printf 'mkdir -p %s/systemd %s/logrotate || exit 1\n' "$bak" "$bak"
+  for u in "$@"; do
+    t="$(unit_target "$u")"
+    printf 'cmp -s %s %s || { echo "%s changed since the diff was shown" >&2; exit 1; }\n' "$t" "$old/ops/$u" "$t"
+    printf 'cp -p %s %s || { echo "could not back up %s" >&2; exit 1; }\n' "$t" "$bak/${u%.example}" "$t"
+    printf 'cmp -s %s %s || { echo "the backup of %s is not a copy of it" >&2; exit 1; }\n' "$t" "$bak/${u%.example}" "$t"
+  done
+  printf 'touch %s/.complete || exit 1\n' "$bak"
+  for u in "$@"; do
+    t="$(unit_target "$u")"
+    printf '{ cp %s %s.knapper-new && chmod 644 %s.knapper-new && mv -f %s.knapper-new %s; } || { rm -f %s.knapper-new; echo "could not install %s" >&2; exit 1; }\n' \
+      "$from/ops/$u" "$t" "$t" "$t" "$t" "$t" "$t"
+  done
+  printf 'echo INSTALLED\n'
+}
+
+# Remote command: the reverse. Also printed for a person to paste, hence the
+# subshell. No .complete marker means the backup never finished, and nothing
+# is replaced before it does — so there is nothing to undo.
+units_restore_command() {
+  local bak=$1 u; shift
+  printf '( set -e; if [ -e %s/.complete ]; then ' "$bak"
+  for u in "$@"; do
+    printf 'rm -f %s.knapper-new; cp -p %s %s || exit 1; ' "$(unit_target "$u")" "$bak/${u%.example}" "$(unit_target "$u")"
+  done
+  printf 'systemctl daemon-reload; else echo "no complete backup in %s: no unit file was replaced"; fi )\n' "$bak"
+}
+
+# §6's work. Reads UNITS_FROM, OLD_FROM, CUR_VER, STAMP; sets UNITS_DONE and
+# UNIT_BACKUP once it starts replacing files, which is what on_exit and
+# roll_back undo.
+UNITS_DONE=()
+UNIT_BACKUP=""
+SWITCHED=0
+units_step() {
+  local plan u state out updates=() manual=()
+  plan="$(ct "$(unit_plan_command "$UNITS_FROM" "$OLD_FROM")")" || die "could not compare /etc with the release"
+  printf '%s\n' "$plan" | grep -q '^[a-z]* systemd knapper\.service$' \
+    || die "the comparison with /etc named no knapper.service — refusing to read that as 'nothing changed': $plan"
+  printf '%s\n' "$plan" | awk 'NF { printf "   %-10s %s/%s\n", $1, $2, $3 }'
+  # A check of every name first: in the loops below a die would only end the
+  # process substitution.
+  units_in_state none <<< "$plan"
+  while read -r u; do updates+=("$u"); done < <(units_in_state update <<< "$plan")
+  for state in edited new; do
+    while read -r u; do manual+=("$u"); done < <(units_in_state "$state" <<< "$plan")
+  done
+  while read -r u; do warn "$u is not installed here, and was not before this release either"; done \
+    < <(units_in_state absent <<< "$plan")
+  while read -r u; do
+    warn "$(unit_target "$u") is installed, and this release no longer ships it: nothing here removes it. If it is not yours, disable and remove it by hand after this run (check-installed.sh will list it as an orphan until then)"
+  done < <(units_in_state retired <<< "$plan")
+
+  if [ "${#manual[@]}" -gt 0 ]; then
+    for u in "${manual[@]}"; do
+      printf '\n=== %s — BY HAND\n' "$u"
+      ct "if [ -e $(unit_target "$u") ]; then diff -u $(unit_target "$u") $UNITS_FROM/ops/$u; else echo '(new in this release, not installed)'; fi || true"
+    done
+    cat <<'NOTE'
+
+   ⛔ This script will not touch the file(s) above. '-' is what is RUNNING, '+'
+      is what the release SHIPS, and a '+' line is NOT an instruction to apply
+      it: each of these is an installed copy that was edited here, or a unit
+      this release adds (install it, and decide whether to enable it).
+
+      If knapper.service is one of them, it carries this deployment's site
+      values (AllowedHosts, the Access lines, Sync__MaxFileBytes,
+      Vault__ArchivedPrefixes__*, Conventions__*, Transfer__*, …). Copying the
+      shipped file over it reverts those into a service that still starts and
+      still passes every check. Edit it in place, or move the values to the
+      drop-in once (runbook §10.5: `site-conf.sh plan` prints it and proves it)
+      and it is never on this list again.
+NOTE
+    gate_strict "Have you reviewed every diff above and applied by hand anything that needed applying?"
+  fi
+
+  if [ "${#updates[@]}" -gt 0 ]; then
+    for u in "${updates[@]}"; do
+      printf '\n=== %s — changed by this release\n' "$u"
+      ct "diff -u $(unit_target "$u") $UNITS_FROM/ops/$u || true"
+    done
+    UNIT_BACKUP="$INSTALL_DIR/etc-backup/$CUR_VER-$STAMP"
+    echo
+    echo "   Each file above is installed exactly as $CUR_VER shipped it, so nothing of yours is in it."
+    echo "   Backup: $UNIT_BACKUP"
+    gate_strict "Back up and install the ${#updates[@]} file(s) above, as shipped?"
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    # Set BEFORE the command: one that dies half-way must be undone too.
+    UNITS_DONE=("${updates[@]}")
+    out="$(ct "$(units_install_command "$UNITS_FROM" "$OLD_FROM" "$UNIT_BACKUP" "${updates[@]}")")" \
+      || die "installing the files failed"
+    case "$out" in *INSTALLED*) ;; *) die "installing the files did not complete: $out" ;; esac
+    ct "systemctl daemon-reload"
+    ROLLBACK="$(units_restore_command "$UNIT_BACKUP" "${UNITS_DONE[@]}"); $ROLLBACK"
+    ok "installed ${#updates[@]} file(s); the replaced copies are in $UNIT_BACKUP"
+  elif [ "${#manual[@]}" -eq 0 ]; then
+    ok "this release changes nothing under /etc — nothing to review"
+  fi
+}
+
+# EXIT trap. A run that stops between installing units and switching releases
+# would leave the OLD build under the NEW units, with no one told. The remote
+# command goes first: after a ctrl-C the tee this prints through may be gone.
+on_exit() {
+  local rc=$? restored=1
+  trap '' INT TERM PIPE
+  if [ "${#UNITS_DONE[@]}" -gt 0 ] && [ "$SWITCHED" -eq 0 ]; then
+    ct "$(units_restore_command "$UNIT_BACKUP" "${UNITS_DONE[@]}")" || restored=0
+    if [ "$restored" -eq 1 ]; then
+      warn "stopped before the switch: the unit files this run replaced are as they were" || true
+    else
+      printf '\n\033[31mSTOP\033[0m the unit files this run replaced could NOT be put back. On the host, by hand:\n   %s\n' \
+        "$(units_restore_command "$UNIT_BACKUP" "${UNITS_DONE[@]}")" >&2 || true
+    fi
+  fi
+  exit "$rc"
+}
+
+# ───────────── §7: ready, and back again ─────────────
+# The FIRST "version" in a /health body (ripgrep reports one too).
+health_version() { printf '%s' "$1" | grep -o '"version":"[^"]*"' | head -1 | sed 's/^"version":"//; s/"$//' || true; }
+
+# wait_ready <version> — /health answers 200 AND reports that build. The old
+# build answering is not readiness.
+wait_ready() {
+  local i body
+  printf '   waiting for /health to report %s' "$1"
+  for ((i = 0; i < 30; i++)); do
+    body="$(ct "curl -sf 127.0.0.1:3535/health" || true)"
+    if [ "$(health_version "$body")" = "$1" ]; then printf ' up\n'; return 0; fi
+    printf '.'; sleep "${READY_POLL:-2}"
+  done
+  printf '\n'
+  return 1
+}
+
+# Back to CUR_VER: its unit files, its release directory, a restart, and proof
+# that the old build is the one answering. Each step runs only if the one
+# before it did.
+roll_back() {
+  # Somebody may have sat at the question for a day, and the updater takes
+  # patches of whatever runs: only undo the switch this run made.
+  [ "$(ct "readlink $INSTALL_DIR/current" || true)" = "releases/$NEW_VER" ] \
+    || { warn "current is no longer releases/$NEW_VER: something else switched this host since"; return 2; }
+  if [ "${#UNITS_DONE[@]}" -gt 0 ]; then
+    ct "$(units_restore_command "$UNIT_BACKUP" "${UNITS_DONE[@]}")" || { warn "the unit files could not be put back"; return 1; }
+    ok "unit files restored from $UNIT_BACKUP"
+  fi
+  # The NEW release's copy of the script: the old one may predate --expect-current.
+  ct "sh $INSTALL_DIR/releases/$NEW_VER/ops/activate-release.sh --expect-current $NEW_VER $CUR_VER" || { warn "the link could not be moved back"; return 1; }
+  ct "systemctl daemon-reload && systemctl restart knapper.service" || { warn "the restart failed"; return 1; }
+  wait_ready "$CUR_VER"
+}
+
+# after_switch_failed <why> — the one way out of a check that failed once the
+# new release was running. Offers the rollback; always ends the run.
+after_switch_failed() {
+  local reply=""
+  printf '\n\033[31mFAILED\033[0m %s\n' "$1"
+  # The in-place tree has no release directory to switch back to, and a
+  # re-deploy of the running version has no known previous build.
+  if [ "$LAYOUT" != "releases/$CUR_VER" ] || [ "$CUR_VER" = "$NEW_VER" ]; then
+    die "$NEW_VER is still what runs. Rollback, by hand: $ROLLBACK"
+  fi
+  printf '\n\033[33m?\033[0m Roll back to %s now? Anything you added to the site drop-in stays.\n   type ROLLBACK to do it; anything else leaves %s running: ' "$CUR_VER" "$NEW_VER"
+  read -r reply || true
+  [ "$reply" = ROLLBACK ] || die "left on $NEW_VER, NOT verified. Rollback when you want it: $ROLLBACK"
+  local rc=0
+  roll_back || rc=$?
+  [ "$rc" -ne 2 ] || die "NOT rolled back, and nothing was changed: this host is no longer on $NEW_VER. Look first: sh $INSTALL_DIR/current/ops/activate-release.sh --show"
+  [ "$rc" -eq 0 ] || die "ROLLBACK DID NOT COMPLETE — the service may be down. By hand: $ROLLBACK"
+  die "rolled back: $CUR_VER is running and answers /health. $NEW_VER is still unpacked; nothing was pruned."
+}
+
 # Where releases come from: the checkout's own origin. Prints "HOST OWNER/NAME"
 # for an https or ssh remote URL and fails on anything else. Derived rather
 # than written here because this file names no host (see the header); it is
@@ -561,7 +817,7 @@ HEALTH="$(ct "curl -s 127.0.0.1:3535/health")"
 [ -n "$HEALTH" ] || die "no response from /health — is knapper up?"
 # /health carries MORE THAN ONE "version" field (ripgrep reports one too).
 # Take the FIRST, then validate its shape before building a path from it.
-CUR_VER="$(printf '%s' "$HEALTH" | grep -o '"version":"[^"]*"' | head -1 | sed 's/^"version":"//; s/"$//')"
+CUR_VER="$(health_version "$HEALTH")"
 case "$CUR_VER" in
   [0-9]*.[0-9]*.[0-9]*) ok "currently running: $CUR_VER   ← THIS IS THE ROLLBACK TARGET" ;;
   *) die "parsed a non-version string from /health: '$CUR_VER' — refusing to build a rollback path from it" ;;
@@ -593,9 +849,9 @@ case "$LAYOUT" in
     die "current -> $LAYOUT, but /health reports $CUR_VER: the service was not restarted after a switch, or current was moved by hand. Resolve before upgrading — the rollback target is ambiguous"
     ;;
   in-place)
-    ROLLBACK="restore the units you back up at §6, systemctl daemon-reload && systemctl restart knapper.service   (the in-place tree $INSTALL_DIR/{cli,mcp,ops} is not touched by this run)"
+    ROLLBACK="restore any units you replaced by hand at §6, systemctl daemon-reload && systemctl restart knapper.service   (the in-place tree $INSTALL_DIR/{cli,mcp,ops} is not touched by this run)"
     warn "layout: IN-PLACE (before 0.19.0). This run moves the deployment to releases/ + current (runbook §10.6)."
-    warn "the in-place tree stays where it is and is the rollback target — together with the unit files, which §6 will have you replace: BACK THEM UP there."
+    warn "the in-place tree stays where it is and is the rollback target — together with the unit files §6 replaces: it backs up the ones it installs; BACK UP any you replace by hand."
     ;;
   *)
     die "cannot tell what is installed at $INSTALL_DIR (no current link, no in-place server binary): '$LAYOUT'"
@@ -665,7 +921,6 @@ tar -tzf "$ART" | awk -F/ '{print $2}' | sort -u | head -20 | sed 's/^/   /'
 
 # ─────────────────────── 4. ship ──────────────────────────────
 say "4. Ship the artifact"
-gate "Copy the artifact to the service host?"
 if [ "$DRY_RUN" -eq 0 ]; then
   # Into INSTALL_DIR, not /tmp: a release directory can be rebuilt from its retained tarball, and /tmp is RAM-backed and clears on boot.
   scp -o BatchMode=yes "${SSH_OPTS[@]+"${SSH_OPTS[@]}"}" "$ART" "$CT_SSH:$INSTALL_DIR/"
@@ -687,7 +942,6 @@ say "5. Unpack beside the running release: $REL"
 # does not exist or is complete. --no-same-owner: the archive records the
 # BUILD machine's uid, which on the host is nobody or, one day, somebody.
 # Nothing here touches the running release or /etc.
-gate "Unpack $NEW_VER into $REL? Nothing running is touched."
 if [ "$DRY_RUN" -eq 0 ]; then
   STAGED="$(ct "set -e
     if [ \"\$(readlink $INSTALL_DIR/current 2>/dev/null)\" = releases/$NEW_VER ]; then echo ACTIVE; exit 0; fi
@@ -710,59 +964,19 @@ else
   warn "dry-run: nothing unpacked — §6 compares /etc with the release ALREADY installed, not with $NEW_VER"
 fi
 
-# ──────────────────── 6. unit diff — HUMAN ────────────────────
-say "6. Unit diff — derived from $UNITS_FROM/ops/systemd/, not from a written list"
-ct "for f in $UNITS_FROM/ops/systemd/*; do
-      [ -f \$f ] || continue
-      b=\$(basename \$f); b=\${b%.example}
-      if [ -f /etc/systemd/system/\$b ]; then
-        if diff -q /etc/systemd/system/\$b \$f >/dev/null; then
-          echo \"=== \$b: identical\"
-        else
-          echo \"=== \$b: DIFFERS\"
-          diff -u /etc/systemd/system/\$b \$f || true
-        fi
-      else
-        echo \"=== \$b: not installed in /etc (template or retired)\"
-      fi
-    done"
-SITE_DROPIN=/etc/systemd/system/knapper.service.d/site.conf
+# ──────────────────── 6. units and logrotate ──────────────────
+say "6. /etc against this release — derived from $UNITS_FROM/ops/, not from a written list"
+OLD_FROM="$INSTALL_DIR/current"; [ "$LAYOUT" = in-place ] && OLD_FROM="$INSTALL_DIR"
+SITE_DROPIN="$SYSTEMD_DIR/knapper.service.d/site.conf"
 if ct "test -f $SITE_DROPIN"; then
   HAS_DROPIN=1
   ok "site drop-in present: $SITE_DROPIN"
-  cat <<'NOTE'
-
-   ⛔ READ THE DIFFS. '-' is what is RUNNING, '+' is what the release SHIPS.
-      This deployment keeps its site values in the drop-in, so every unit above
-      should read "identical". One that DIFFERS is the release changing it:
-      back the installed copy up outside /etc/systemd/system, then install the
-      shipped file AS IT IS. Do not edit a unit — a value this deployment sets
-      for itself goes in the drop-in, which no release touches.
-NOTE
-  echo "      Shipped units for this release: $UNITS_FROM/ops/systemd/"
 else
   HAS_DROPIN=0
-  warn "no site drop-in: this deployment's values are still edited INTO knapper.service"
-  cat <<'NOTE'
-
-   ⛔ READ THE DIFFS. '-' is what is RUNNING, '+' is what the release SHIPS.
-      A '+' line is NOT an instruction to apply it. knapper.service differs by
-      this deployment's site edits (AllowedHosts, the Access lines,
-      MonitoringAudience, Sync__MaxFileBytes, Vault__ArchivedPrefixes__*,
-      Conventions__*, Transfer__*, Download__*, Upload__*) — copying the
-      shipped file over it reverts those into a service that still starts and
-      still passes every check.
-
-      The way out is runbook §10.5: `site-conf.sh plan` prints the drop-in that
-      holds those values and proves it reproduces the running environment;
-      after that the shipped unit is installed unchanged and stays that way.
-      It can be done now, in another window, or after this run.
-
-      Until then: edit /etc in place for a release change or a new required
-      knob. Copy a shipped unit ONLY when it carries no site edits at all.
-NOTE
+  warn "no site drop-in: this deployment's values are still edited INTO knapper.service (runbook §10.5 moves them)"
 fi
-gate_strict "Have you reviewed every diff above and applied by hand anything that needed applying?"
+trap on_exit EXIT
+units_step
 
 # ────────────── 6b. Required environment — MEASURED ───────────
 # Before the restart: the last moment the edit is free.
@@ -812,19 +1026,31 @@ if [ "$DRY_RUN" -eq 0 ]; then
   # from — activate-release.sh checks that under its own lock.
   ct "test ! -e /var/lib/knapper-update/applying" \
     || die "an unattended update is mid-install on this host (/var/lib/knapper-update/applying exists). Let it finish, look at what it did (journalctl -u knapper-update.service), and re-run — nothing has been switched."
+  # Judged by where the link IS, not by the exit status: a connection that
+  # drops after the rename reports failure over a switch that happened.
   case "$LAYOUT" in
     "releases/$CUR_VER") ct "sh $REL/ops/activate-release.sh --expect-current $CUR_VER $NEW_VER" \
-        || die "the switch was refused: $INSTALL_DIR/current is no longer releases/$CUR_VER, the release this run started from. Something else (the unattended updater?) switched this host. Nothing was restarted by this run; re-run from the top." ;;
-    *) ct "sh $REL/ops/activate-release.sh $NEW_VER" ;;
+        || warn "activate-release.sh reported failure" ;;
+    *) ct "sh $REL/ops/activate-release.sh $NEW_VER" || warn "activate-release.sh reported failure" ;;
   esac
-  ct "systemctl daemon-reload && systemctl restart knapper.service"
+  [ "$(ct "readlink $INSTALL_DIR/current" || true)" = "releases/$NEW_VER" ] \
+    || die "current does not point at releases/$NEW_VER — nothing was restarted by this run. If the switch was refused, $INSTALL_DIR/current is no longer releases/$CUR_VER, the release this run started from: something else (the unattended updater?) switched this host; re-run from the top. Check: sh $REL/ops/activate-release.sh --show"
+  SWITCHED=1
+  ct "systemctl daemon-reload && systemctl restart knapper.service" || after_switch_failed "the restart onto $NEW_VER failed"
   ok "restarted"
-  # verify right after a restart races ASP.NET startup: poll readiness instead.
-  printf '   waiting for /health'
-  for i in $(seq 1 30); do
-    if ct "curl -sf -o /dev/null 127.0.0.1:3535/health"; then printf ' up\n'; break; fi
-    printf '.'; sleep 2
-    [ "$i" -eq 30 ] && die "service did not become ready in 60s. Rollback: $ROLLBACK"
+  wait_ready "$NEW_VER" || after_switch_failed "/health did not report $NEW_VER within 60s of the restart"
+  # A changed long-running unit other than knapper's keeps its OLD definition
+  # until it is restarted, and that restart (Sync's, say) is not this run's.
+  for u in ${UNITS_DONE[@]+"${UNITS_DONE[@]}"}; do
+    case "$u" in
+      systemd/knapper.service) ;;
+      systemd/*.service|systemd/*.service.example)
+        n="$(basename "$(unit_target "$u")")"
+        ct "systemctl is-active --quiet $n" && warn "$n changed and is running its OLD definition: systemctl restart $n when it suits you" ;;
+      systemd/*.timer|systemd/*.timer.example)
+        n="$(basename "$(unit_target "$u")")"
+        ct "systemctl is-active --quiet $n" && warn "$n changed: systemctl restart $n, so that the schedule it is armed with is the new one" ;;
+    esac
   done
 fi
 
@@ -848,8 +1074,8 @@ fi
 REMOTE
 )" || DOCTOR_RC=$?
   printf '%s\n' "$DOCTOR_OUT"
-  [ "$DOCTOR_RC" -eq 0 ] || die "doctor exited $DOCTOR_RC — read the FAIL line above"
-  REFUSAL="$(check_doctor_output "$DOCTOR_OUT")" || die "$REFUSAL — the running service is not enforcing it, whatever the unit says"
+  [ "$DOCTOR_RC" -eq 0 ] || after_switch_failed "doctor exited $DOCTOR_RC — read the FAIL line above"
+  REFUSAL="$(check_doctor_output "$DOCTOR_OUT")" || after_switch_failed "$REFUSAL — the running service is not enforcing it, whatever the unit says"
   ok "doctor all-ok, and every required knob it reports on is parsed"
 fi
 
@@ -860,7 +1086,7 @@ say "9. verify — through the public URL, from the service host"
 if [ "$DRY_RUN" -eq 0 ]; then
   ct "set -a; . $VERIFY_ENV; set +a
       $CLI verify --url $PUBLIC_URL --expect-this-version --expect-access" \
-    || die "verify FAILED — DIAGNOSE BEFORE ROLLING BACK. Read WHICH check failed:
+    || after_switch_failed "verify FAILED — DIAGNOSE BEFORE ROLLING BACK. Read WHICH check failed:
          · '/up answers 200 with the monitoring token' alone, while the MCP
            surface passes → the CF_MONITOR_* pair in $VERIFY_ENV is stale.
            Nothing to do with this build; fix the credential, re-run verify.
@@ -868,8 +1094,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
            versions it names before touching anything.
          · connection refused right after a restart → startup race; re-run.
        Only if the MCP surface itself is broken is the release the suspect.
-       Rollback: $ROLLBACK
-       (no snapshot is taken)"
+       This run waits below while you look. (No snapshot is taken.)"
   # Load-bearing: this is what catches a check that silently stopped running.
   # Update it whenever a release adds or removes a verify check.
   warn "expect 17 ok and NO skips. A lower count means a check is silently missing — do not accept 'all checks passed' alone."
