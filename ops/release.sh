@@ -12,10 +12,16 @@
 #
 # Version semantics:
 #   --patch (default)  anything that does not change a client-facing contract
+#                      AND that a host can take unattended: no change under
+#                      ops/systemd, ops/logrotate or ops/monitor (comments
+#                      included) and no raised ripgrep floor.
+#                      ops/release-rule.sh checks that part and refuses the
+#                      bump before anything is written.
 #   --minor            MCP tool-surface change (a name, a shape, a new tool), a
-#                      new error code, or a config knob deployments must set.
-#                      Tool names are a client contract: renames are minor bumps,
-#                      not refactors.
+#                      new error code, a config knob deployments must set, a
+#                      changed persisted format outside the vault, or anything
+#                      --patch refuses. Tool names are a client contract:
+#                      renames are minor bumps, not refactors.
 #   --major            reserved; nothing has earned it yet
 #
 # Usage:
@@ -118,6 +124,13 @@ if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
     echo "ERROR: tag ${TAG} already exists — ${CURRENT} was already released, or the bump is duplicated." >&2
     exit 1
 fi
+
+# A patch is the release a host takes unattended, so it may not carry a change
+# someone has to install by hand. Checked HERE, before the bump is written:
+# refused after the commit, the fix would be a second commit and a retry;
+# refused after the tag, the version number is spent. (release.yml checks the
+# tagged commit again, for tags cut by hand.) No-op for --minor and --major.
+./ops/release-rule.sh "$NEW_VERSION" HEAD
 
 # Targeted rewrite of the version text only: the file also carries the platform
 # attributes and the stamping target, and a reformat would churn them. Written
