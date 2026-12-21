@@ -71,7 +71,7 @@ public sealed class AccessOptionsTests
         // that the safer-looking one is the trap: an EQUAL audience (above)
         // refuses startup outright, while an empty one boots clean with every
         // surface green. Startup logs a warning, which is the only signal there
-        // is — see Program.cs, and knapper.service ships a commented
+        // is — see Program.cs, and the site template (site.conf.example) ships a commented
         // placeholder for this key so it is not reached by doing nothing.
         var options = Coherent();
         options.MonitoringAudience = "";

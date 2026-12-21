@@ -1,0 +1,90 @@
+# Site configuration for knapper.service — THIS deployment's values.
+#
+# Install (runbook §5):
+#   mkdir -p /etc/systemd/system/knapper.service.d
+#   cp /opt/knapper/ops/systemd/knapper.service.d/site.conf.example \
+#      /etc/systemd/system/knapper.service.d/site.conf
+#   $EDITOR /etc/systemd/system/knapper.service.d/site.conf
+#   systemctl daemon-reload
+#
+# systemd applies this file on top of knapper.service. The unit itself is
+# installed exactly as shipped and never edited; everything that differs from
+# one deployment to the next lives here, and no release ever ships or replaces
+# this file.
+#
+# Rules, checked by ops/check-installed.sh:
+#   - only Environment= lines (and the [Service] header). A drop-in that
+#     changed ExecStart= or the hardening would be a second unit nobody reads
+#     whole — that kind of change belongs in the release.
+#   - one assignment per line. A value with spaces needs the whole assignment
+#     quoted: Environment="KEY=a value with spaces".
+#
+# A line here wins over the same key in the unit (later assignment wins), so a
+# shipped default is overridden by repeating its key below.
+#
+# Nothing in this file is a secret, and nothing secret may go in it: it is
+# world-readable, and `systemctl show` prints Environment= to any local user.
+[Service]
+# Wall clock for each health-path vault walk (conflict + oversized scans).
+# 500-7000 ms; raise it only if /health reports a `timeout:` scanError.
+#Environment=Vault__HealthScanBudgetMs=5000
+# The largest file the sync plan carries; a write producing more is refused
+# [TooLargeToSync]. A property of the SYNC PLAN, not of Knapper: measure it
+# (runbook §5) rather than trusting this number. Too high strands files
+# silently; too low merely refuses them out loud.
+#Environment=Sync__MaxFileBytes=5242880
+# Subtrees holding superseded copies. Queries skip them unless a caller names
+# one (and every response says which it skipped, in excludedPrefixes); edits,
+# appends, deletes and a move's SOURCE are refused [PathArchived], while
+# create, mkdir and a move's DESTINATION stay legal — an archive is FILLED by
+# writing to it. Commented because a deployment with no
+# archive folder wants no value here, and a wrong one protects a subtree that
+# does not exist while leaving the real one open. `knapper doctor` prints what
+# it parsed, which is the only way to tell the setting took.
+#Environment=Vault__ArchivedPrefixes__0=Archive
+# The vault's note-writing conventions, stated in every write tool's
+# description and (for the three flags) checked on each write: a write that
+# breaks one still lands, and its receipt's `warnings` says what to fix.
+# Commented because the build ships nobody's
+# conventions, and an unconfigured server states none. `knapper doctor` prints
+# what it parsed. Free text is capped at 400 characters, one line each.
+#Environment=Conventions__WikilinksOnly=true
+#Environment=Conventions__NoNewFrontmatter=true
+#Environment=Conventions__NoNewTags=true
+#Environment="Conventions__Style=match the vault's terse, information-dense style"
+#Environment=Conventions__NewNoteFolder=Quicknotes
+# The vault's display name in the server instructions; unset names none.
+#Environment=Mcp__VaultName=Notes
+# Read-only deployment: serve only the tools that declare ReadOnly (derived,
+# never listed). Verify it with `knapper verify --expect-read-only`.
+#Environment=Mcp__ReadOnly=true
+# Access origin validation AND the public hostname: set these when the
+# Cloudflare Access apps exist — BOTH of them, in one edit. Runbook §6.2
+# creates both before §6.3 edits this file, so this block is filled in once
+# and the service restarts once. The hostname lives in this block because the
+# server REFUSES to start with a public AllowedHosts and Access off: that pair
+# is the whole vault served to whoever reaches the name.
+#Environment=Mcp__AllowedHosts__0=mcp.example.com
+#Environment=Mcp__Access__Enabled=true
+#Environment=Mcp__Access__TeamDomain=https://YOURTEAM.cloudflareaccess.com
+#Environment=Mcp__Access__Audience=YOUR_ACCESS_APP_AUD
+# ⛔ The FOURTH line is not optional dressing, and leaving it out is not the
+# neutral choice it looks like. Empty MonitoringAudience is the SINGLE-APP
+# COLLAPSE: /up then accepts the owner AUD, so the monitor authenticates with
+# the vault's own token and the credential sitting in /etc/knapper-monitor.conf
+# on ANOTHER machine can read and mutate every note. It boots clean, `doctor`
+# reads all-ok, `/health` and `/up` are green, and `knapper verify` SKIPS the
+# check that would catch it (no CF_MONITOR_* pair to test with). The server
+# logs a warning at startup and that is the only signal.
+# Two apps is the default. Take one only deliberately — runbook §6.4.
+#Environment=Mcp__Access__MonitoringAudience=YOUR_UP_APP_AUD
+# Transfer grants (runbook §6.6 downloads, §6.7 uploads): byte-exact file
+# transfer with plain curl. Off unless set. The origin first, then ONE
+# path-scoped Access Bypass application at /transfer. An EMPTY allowlist
+# serves nothing — name the folder downloads may serve. Replacement stays off
+# unless agents should overwrite existing files (always hash-conditional).
+#Environment=Transfer__PublicOrigin=https://mcp.example.com
+#Environment=Download__Enabled=true
+#Environment=Download__AllowedPrefixes__0=SomeFolder
+#Environment=Upload__Enabled=true
+#Environment=Upload__AllowReplace=true

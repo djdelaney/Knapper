@@ -104,16 +104,19 @@ grep -q 'Sync__Mode=open' ops/systemd/knapper-smoke.service.example \
 grep -q 'Sync__Mode=heartbeat' ops/systemd/knapper.service \
     || fail "knapper.service is not Sync__Mode=heartbeat — the fail-closed gate is off in PRODUCTION"
 
-# ---- 8. the unit ships a placeholder for EVERY Access setting §6 needs --
+# ---- 8. the site template ships a placeholder for EVERY Access setting §6 needs --
 # It shipped three (Enabled, TeamDomain, Audience) where §6 needs four, and the
-# missing one was MonitoringAudience — so filling in the block the unit offers
+# missing one was MonitoringAudience — so filling in the block the file offers
 # lands you in the single-app collapse by accident: /up falls back to the owner
 # audience and the monitor's credential carries the whole vault, booting clean
 # with doctor all-ok. An operator configures what the file shows them; a
 # setting with no commented line is a setting that does not exist.
+# The placeholders live in the site drop-in's template since 0.18.0 (the unit
+# is installed as shipped and carries none — test_check_installed.sh pins that).
+SITE_TEMPLATE=ops/systemd/knapper.service.d/site.conf.example
 for access_key in Enabled TeamDomain Audience MonitoringAudience; do
-    grep -qE "^#Environment=Mcp__Access__${access_key}=" ops/systemd/knapper.service \
-        || fail "knapper.service has no commented placeholder for Mcp__Access__${access_key} — §6.3 fills in all four in ONE edit, and a missing line is one an operator never sets"
+    grep -qE "^#Environment=Mcp__Access__${access_key}=" "$SITE_TEMPLATE" \
+        || fail "$SITE_TEMPLATE has no commented placeholder for Mcp__Access__${access_key} — §6.3 fills in all four in ONE edit, and a missing line is one an operator never sets"
 done
 
 [ "$FAILURES" -eq 0 ] && { echo "runbook-lint: ok"; exit 0; }

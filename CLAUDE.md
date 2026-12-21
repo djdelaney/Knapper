@@ -120,6 +120,21 @@ builds its own artifact from a clean checkout of the tag with
 - `--patch` is the default. `--minor` for anything client-facing — a tool name
   or shape, a new error code, a config knob deployments must set. Tool names
   are a client contract; a rename is a version bump, not a refactor.
+- **Site values live in `knapper.service.d/site.conf`, never in a shipped
+  unit.** `ops/systemd/knapper.service` is installed byte-for-byte and carries
+  no commented-out `Environment=` placeholders; every optional setting is in
+  `ops/systemd/knapper.service.d/site.conf.example`. That is what lets
+  `ops/check-installed.sh` exit 0 on a configured deployment, which an
+  unattended updater reads as "nothing needs a person". Two silent ways to
+  break it: adding a placeholder (or a default a site will want to change) to
+  the unit, where the next operator fills it in and the unit differs forever
+  again; and loosening the drop-in rule in `check-installed.sh` beyond
+  "`site.conf` only, `Environment=` lines only" — a drop-in that may set
+  `ExecStart=` or the hardening is a second unit under a report calling the
+  first identical. `ops/site-conf.sh` (`plan` / `check`, both read-only)
+  proves unit + drop-in against the RUNNING process's environment in both
+  directions; the reverse direction (a setting the service has that the files
+  no longer supply) is the one that catches a dropped line.
 - **A patch release is one a host can take unattended**, so it may not change
   what a person installs by hand: anything under `ops/systemd/`,
   `ops/logrotate/` or `ops/monitor/` — a comment included, because extracting

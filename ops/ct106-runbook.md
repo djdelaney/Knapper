@@ -32,7 +32,7 @@ resolve it, don't pick a winner.**
 | 8b | smoke unit, disposable vault outside `/vault`, Access app 3 | + `knapper-smoke` :3536 | + smoke hostname | smoke unit/vault/route/app/connector; `LogToolCalls`; page-size override |
 | 9 | production | `knapper`, `obsidian-headless`, 2 timers, monitor | prod hostname only | **all of the above must be zero** |
 | 10 | + the PREVIOUS release's tarball, retained | as §9 | as §9 | — (steady state; repeats once per release) |
-| 6.6–6.7 (optional, any time after §9) | transfer settings in the unit + `REQUIRED_ENV`; Access app `/transfer` (Bypass) | as §9 | + `/transfer/*` unauthenticated, grant tokens only | — |
+| 6.6–6.7 (optional, any time after §9) | transfer settings in the site drop-in + `REQUIRED_ENV`; Access app `/transfer` (Bypass) | as §9 | + `/transfer/*` unauthenticated, grant tokens only | — |
 
 **Peak surface is §8b**: 2 Knappers, 2 hostnames, 2 ports, 3 Access apps, 3
 service tokens, 2 vaults, 2 audit logs, 2 archives, 6 live deviations. That
@@ -364,13 +364,27 @@ depends on, all measured on CT 106 2026-08-13 — re-verify if `ob` is upgraded:
 
 ## 5. Knapper
 
-Configure `knapper.service` ONCE, here, before anything reads its environment
-— every value below is knowable now, and the environment captured further down
-is only as good as the unit being finished when it is taken:
+Configure the service ONCE, here, before anything reads its environment —
+every value below is knowable now, and the environment captured further down
+is only as good as the configuration being finished when it is taken.
+
+**Where the values go: the site drop-in, never the unit.** `knapper.service`
+is installed byte-for-byte as shipped and is never edited. Everything this
+deployment sets for itself lives in
+`/etc/systemd/system/knapper.service.d/site.conf`, which systemd applies on
+top of the unit and which no release ships or replaces. The template beside
+the unit (`ops/systemd/knapper.service.d/site.conf.example`) carries every
+optional setting commented out, with its reason. Two rules, both checked by
+`check-installed.sh`: the drop-in holds `Environment=` lines only, and it is
+the only file in that directory. That split is what lets "does `/etc` match
+the release?" have a yes-or-no answer (§10.2) — and what lets a release that
+changes a unit simply replace it.
+
+The values:
 
 - paths, if they differ from the unit's defaults;
-- NOT `Mcp__AllowedHosts__0`. The public hostname moved into §6.3's Access
-  block (commented out in the shipped unit): the server REFUSES to start with
+- NOT `Mcp__AllowedHosts__0`. The public hostname belongs to §6.3's Access
+  block (commented out in the template): the server REFUSES to start with
   a public hostname allowed and Access off, because that pair is the whole
   vault served to whoever reaches the name. Setting it here makes the
   `enable --now` below fail;
@@ -378,7 +392,7 @@ is only as good as the unit being finished when it is taken:
   pinned explicitly.
 - `Sync__MaxFileBytes=5242880` — the largest file Obsidian Sync will carry;
   a write producing more is refused `[TooLargeToSync]`. Pinned here for the
-  same reason as `MaxAgeSeconds`: nobody reading `knapper.service` could
+  same reason as `MaxAgeSeconds`: nobody reading the configuration could
   otherwise see the ceiling that governs what agents may write. It is a
   property of the SYNC PLAN, not of Knapper — if the plan's limit changes,
   this is the knob. 5242880 is the standard plan's limit MEASURED, 5 MiB
@@ -392,7 +406,7 @@ is only as good as the unit being finished when it is taken:
   merely refuses them out loud.
 
 - `Conventions__*` — this vault's note-writing conventions (Helios: all three
-  flags, plus its style line and `NewNoteFolder=Quicknotes`; the shipped unit
+  flags, plus its style line and `NewNoteFolder=Quicknotes`; the template
   carries them commented out). Set them here, in the same edit: an
   unconfigured server boots clean with every check green and simply tells
   agents nothing about how notes are written here — the silent direction.
@@ -431,7 +445,7 @@ The ONE edit that genuinely cannot happen yet is §6.3's Access block (and
 the public hostname that rides in it): the AUD does not exist until the
 Access app does. That edit carries its own
 `daemon-reload` + `restart`, and re-running the `doctor` line below after it
-is the cheapest way to confirm the unit still says what you think.
+is the cheapest way to confirm the configuration still says what you think.
 
 ```sh
 # On the dev box: ops/publish.sh, then
@@ -449,7 +463,11 @@ cp /opt/knapper/ops/systemd/*.{service,timer} /etc/systemd/system/
 # copytruncate is mandatory (ob holds the fd) — see §4.
 cp /opt/knapper/ops/logrotate/knapper-sync-log /etc/logrotate.d/
 logrotate --debug /etc/logrotate.d/knapper-sync-log   # parses? names the real log?
-$EDITOR /etc/systemd/system/knapper.service     # the edits listed above
+# The unit stays EXACTLY as shipped. This deployment's values go in the drop-in:
+mkdir -p /etc/systemd/system/knapper.service.d
+cp /opt/knapper/ops/systemd/knapper.service.d/site.conf.example \
+   /etc/systemd/system/knapper.service.d/site.conf
+$EDITOR /etc/systemd/system/knapper.service.d/site.conf   # the values listed above
 systemctl daemon-reload
 # NOT knapper-commit.timer — it runs `knapper commit`, which fails on a vault
 # with no .git, and the repo is not created until §7. It starts there.
@@ -720,16 +738,17 @@ and still without a write.
    point, or an operator reading §6.3 as "the Access edit", ends up in the
    dangerous configuration by following the document. Write both AUDs down
    now; §6.3 spends them together.
-3. Origin validation ON (knapper.service) — **the ONE unit edit, all five
-   values, one restart**: `Mcp__AllowedHosts__0` (the REAL public hostname,
+3. Origin validation ON (the site drop-in,
+   `/etc/systemd/system/knapper.service.d/site.conf` — never the unit) — **ONE
+   edit, all five values, one restart**: `Mcp__AllowedHosts__0` (the REAL public hostname,
    not the shipped `mcp.example.com` placeholder), `Mcp__Access__Enabled=true`,
    `Mcp__Access__TeamDomain`, `Mcp__Access__Audience` (the root app's AUD),
    `Mcp__Access__MonitoringAudience` (the `/up` app's) — then
-   `systemctl daemon-reload && systemctl restart knapper`. The unit ships all
-   five commented out; uncomment all five. This is the one edit §5 could not
+   `systemctl daemon-reload && systemctl restart knapper`. The template ships
+   all five commented out; uncomment all five in the drop-in. This is the one edit §5 could not
    fold in, because neither AUD exists until the apps do, and the hostname
    may not be allowed before Access is on; re-run §5's `doctor` line
-   afterwards so the captured environment matches the unit again. The server
+   afterwards so the captured environment matches the configuration again. The server
    refuses to start if it cannot fetch the signing keys — that refusal is the
    feature, and it warns if `MonitoringAudience` came out empty. It also
    refuses a public `AllowedHosts` with `Access__Enabled` still commented out,
@@ -858,7 +877,7 @@ Off by default; `docs/usage.md` has the settings and
 `docs/proposals/transfer-grants.md` the design. Turning downloads on is two
 changes, in this order, each verified before the next:
 
-1. **Origin first.** Add to the unit, then restart:
+1. **Origin first.** Add to the site drop-in (`knapper.service.d/site.conf`, §5), then restart:
    `Environment=Transfer__PublicOrigin=https://mcp.example.com`,
    `Environment=Download__Enabled=true` and one
    `Environment=Download__AllowedPrefixes__0=<folder>`. Add the same three to
@@ -930,7 +949,7 @@ Off by default. The §6.6 Bypass already covers `/transfer/uploads/*`, so
 enabling uploads is an origin change only: add
 `Environment=Upload__Enabled=true` (and `Environment=Upload__AllowReplace=true`
 only if agents may replace existing files — always conditional on a fresh
-hash; brief §7 keeps it off by default) to the unit and to `REQUIRED_ENV`,
+hash; brief §7 keeps it off by default) to the site drop-in and to `REQUIRED_ENV`,
 then restart. `knapper doctor` prints `uploads ON (create only)` or
 `(replace allowed)`, and `verify`'s transfer line gains `uploads ON — the
 origin refused an unknown grant`.
@@ -1400,7 +1419,8 @@ silently if left:
       that no unit listing can see. That single teardown is what retires
       `Mcp__LogToolCalls=true`, `Vault__MaxResultsPerPage=25` and the
       disposable vault path together
-- [ ] `knapper.service` never acquired any §8b setting — grep it for
+- [ ] `knapper.service` and its site drop-in never acquired any §8b setting —
+      grep both (`knapper.service` and `knapper.service.d/site.conf`) for
       `Sync__Mode`, `LogToolCalls`, `MaxResultsPerPage`; the only acceptable
       hit is `Sync__Mode=heartbeat`
 
@@ -1557,35 +1577,42 @@ pct exec 106 -- tar -xzf /opt/knapper/knapper-<v>+g<ref>-linux-x64.tar.gz -C /op
 # Since v0.5.1 it also walks the other way — /etc → artifact — and reports
 # ORPHANED (a unit still installed that this release ships no counterpart for,
 # e.g. one a later release retired: it keeps running until someone stops it)
-# and OVERRIDE DIR (a drop-in directory such as `knapper.service.d/`, which
-# systemd applies ON TOP of a unit this same report may have just called
+# and OVERRIDE DIR (a drop-in directory such as `knapper-commit.service.d/`,
+# which systemd applies ON TOP of a unit this same report may have just called
 # identical). Both are reports, not
 # instructions: /etc is authoritative and either may be deliberate. The
 # `.example` templates are compared too, against the name they install as —
 # `knapper-smoke.service.example → knapper-smoke.service` — so while §8b is
 # live the smoke unit is covered like any other, and reads "template, not
 # installed" the rest of the time.
+#
+# ONE override is expected and is named without being counted: the site
+# drop-in, `knapper.service.d/site.conf` (§5). It is held to two rules —
+# Environment= lines only, and the only file in its directory — and anything
+# else there is reported like any other override.
 pct exec 106 -- sh /opt/knapper/ops/check-installed.sh
-# exit 0  nothing to do
+# exit 0  nothing to do. This is the normal answer for a deployment whose
+#         site values are in the drop-in: every unit is installed as shipped.
+#         When a release CHANGES a unit, the report says DIFFERS (exit 1) and
+#         the fix is to install the shipped file unchanged — back the old one
+#         up outside /etc/systemd/system first — never to edit it.
 # exit 1  something DIFFERS, or /etc holds an ORPHANED unit or an OVERRIDE
-#         DIR — reconcile BY HAND. knapper.service differs
-#         FOREVER and legitimately: /etc holds this deployment's edits
-#         (AllowedHosts, the Access AUD, Sync__MaxAgeSeconds,
-#         Sync__MaxFileBytes, Vault__ArchivedPrefixes__*), and copying the
-#         shipped unit over them reverts
-#         them all at once, silently, into a service that still starts.
-#         ⛔ READ THE LEGEND ABOVE EACH DIFF BEFORE READING THE DIFF. `-` is
-#         what is RUNNING here, `+` is what the release SHIPS — and a `+` line
-#         is NOT an instruction to apply it. `+Environment=Mcp__AllowedHosts__0=
-#         mcp.example.com` means the shipped TEMPLATE still carries the
-#         placeholder, and applying it reverts your hostname: the same silent
-#         revert, arriving through the report meant to prevent it. The script
+#         other than the site drop-in — a person decides.
+#         A deployment that still has its site values edited INTO
+#         knapper.service (every one installed before 0.18.0) sits here
+#         permanently: /etc holds this deployment's edits (AllowedHosts, the
+#         Access AUD, Sync__MaxFileBytes, Vault__ArchivedPrefixes__*, …), and
+#         copying the shipped unit over them reverts them all at once,
+#         silently, into a service that still starts. §10.5 ends that state.
+#         ⛔ Until then, READ THE LEGEND ABOVE EACH DIFF BEFORE READING THE
+#         DIFF. `-` is what is RUNNING here, `+` is what the release SHIPS —
+#         and a `+` line is NOT an instruction to apply it. The script
 #         classifies each differing line and says which are known site config
-#         (keep yours) and which are the release's change — REVIEW those before
-#         merging anything: on v0.5.0 it counted 13 such lines in knapper
-#         .service and all thirteen were comments, so the correct action was to
-#         merge nothing, while replacing the block they sat in would have
-#         commented out the whole Access config.
+#         (keep yours) and which are the release's change — REVIEW those
+#         before merging anything: on v0.5.0 it counted 13 such lines in
+#         knapper.service and all thirteen were comments, so the correct
+#         action was to merge nothing, while replacing the block they sat in
+#         would have commented out the whole Access config.
 #         knapper-heartbeat.service carries the probe's environment and
 #         knapper-heartbeat.timer's AccuracySec is a term in the fail-closed
 #         budget, so neither is inert however inert it looks.
@@ -1721,7 +1748,8 @@ pct exec 106 -- systemctl start knapper.service knapper-commit.timer
 ```
 
 Rolling back the BINARY does not roll back `/etc`. If §10.2's report was
-reconciled by hand — a unit edited to match the new release — re-run
+reconciled by hand — a shipped unit installed, or a knob added to the site
+drop-in, to match the new release — re-run
 `pct exec 106 -- sh /opt/knapper/ops/check-installed.sh` after the old tarball
 is unpacked and undo anything the old build does not understand. A config knob
 a release introduced is the case that bites: the old binary ignores it
@@ -1735,3 +1763,71 @@ itself is what is damaged.
 Keep the previous release's tarball on the CT after every upgrade. Retaining
 exactly one is the point: it is the artifact §10.4 needs, and it is what makes
 "roll back" a two-minute operation rather than a rebuild from a tag.
+
+### 10.5 Moving site values into the drop-in (once, for a deployment installed before 0.18.0)
+
+Before 0.18.0 a deployment's values were edited into
+`/etc/systemd/system/knapper.service`. That unit then differed from every
+release forever, `check-installed.sh` could never exit 0, and each upgrade
+needed a person to read a diff and merge nothing. This moves the values to
+`knapper.service.d/site.conf` (§5) and installs the unit as shipped. It is
+done ONCE, with the 0.18.0-or-later artifact already unpacked (§10.2), and it
+needs no restart: the service's environment is the same before and after,
+which is exactly what the last step proves.
+
+The failure to rule out is a value lost in the move. It is silent in the
+worst direction: a dropped `Vault__ArchivedPrefixes__0` or `Conventions__*`
+line leaves a service that starts, passes `doctor` with an `ok … (none)`
+line, passes `verify`, and has stopped enforcing it. So nothing below is
+checked by eye. `site-conf.sh` compares against the running process's own
+environment (`/proc/…/environ` of the service's main PID) — what the service
+is actually running with — and prints setting NAMES only.
+
+```sh
+# 1. The drop-in this deployment needs. Writes NOTHING: the file goes to
+#    stdout, the report to stderr. It refuses (and says why) if the installed
+#    unit differs from the shipped one in anything but Environment= lines, if
+#    this deployment switched a shipped setting OFF, or if a line is in a
+#    shape it will not guess about — reconcile that by hand, then re-run.
+pct exec 106 -- sh -c 'sh /opt/knapper/ops/site-conf.sh plan > /root/site.conf.proposed'
+#    Wanted, on stderr:
+#      shipped unit + that drop-in  ==  the installed unit's environment (N keys): yes
+#      and it reproduces the RUNNING service's environment: yes
+pct exec 106 -- cat /root/site.conf.proposed      # READ it: [Service] + your values
+
+# 2. Back up the unit OUTSIDE /etc/systemd/system (a *.bak there is a unit
+#    file systemd may load), then put both files in place.
+pct exec 106 -- mkdir -p /root/unit-backups /etc/systemd/system/knapper.service.d
+pct exec 106 -- cp -p /etc/systemd/system/knapper.service /root/unit-backups/knapper.service.pre-site-conf
+pct exec 106 -- install -m 644 /root/site.conf.proposed /etc/systemd/system/knapper.service.d/site.conf
+pct exec 106 -- cp /opt/knapper/ops/systemd/knapper.service /etc/systemd/system/knapper.service
+
+# 3. Load it. daemon-reload restarts NOTHING — the running service keeps the
+#    environment it started with, which is what step 4 compares against.
+pct exec 106 -- systemctl daemon-reload
+
+# 4. The proof, BEFORE any restart. Three lines, all `ok`:
+#      the unit is byte-identical to the shipped one
+#      the drop-in holds only Environment= lines
+#      unit + drop-in reproduce the running service's environment — a restart changes nothing
+pct exec 106 -- sh /opt/knapper/ops/site-conf.sh check
+pct exec 106 -- sh /opt/knapper/ops/check-installed.sh    # exit 0, the drop-in named
+```
+
+If step 4 fails, nothing has changed for the running service yet: put the
+backup back (`cp -p /root/unit-backups/knapper.service.pre-site-conf
+/etc/systemd/system/knapper.service`), remove the drop-in directory,
+`daemon-reload`, and the deployment is where it started.
+
+No restart is required. The next one — a deploy, a reboot — starts the
+service from unit + drop-in, and step 4 is the evidence that it starts with
+the same values. Run `site-conf.sh check` again after that restart if you
+want the same proof against the new process; `ops/deploy.sh` does, at its
+installed-file step.
+
+Afterwards a new knob goes in the drop-in, never the unit, and a release that
+changes a unit is handled by installing the shipped file unchanged. Rolling
+back to a build older than 0.18.0 (§10.4) needs nothing undone: `/etc` is not
+touched by unpacking, the drop-in keeps supplying the values, and the only
+visible difference is that the older `check-installed.sh` reports the drop-in
+as an OVERRIDE DIR.

@@ -37,6 +37,9 @@
 #       Rollback is the retained tarball, or rolling forward from a git tag.
 #   §6  the unit diff is DERIVED from the artifact's ops/systemd/, never from a
 #       written list (an enumerated list has been wrong before, silently).
+#       Site values live in the drop-in knapper.service.d/site.conf, so every
+#       unit should read "identical"; a deployment still carrying them inside
+#       knapper.service is told how to move them (runbook §10.5).
 #   §6b MEASURES the unit's environment against REQUIRED_ENV before the
 #       restart, and will not take a yes for an answer. An unset knob is
 #       invisible to every other step: the service starts, doctor is all-ok,
@@ -486,6 +489,7 @@ fi
 # ──────────────────── 6. unit diff — HUMAN ────────────────────
 say "6. Unit diff — derived from $INSTALL_DIR/ops/systemd/, not from a written list"
 ct "for f in $INSTALL_DIR/ops/systemd/*; do
+      [ -f \$f ] || continue
       b=\$(basename \$f); b=\${b%.example}
       if [ -f /etc/systemd/system/\$b ]; then
         if diff -q /etc/systemd/system/\$b \$f >/dev/null; then
@@ -498,21 +502,41 @@ ct "for f in $INSTALL_DIR/ops/systemd/*; do
         echo \"=== \$b: not installed in /etc (template or retired)\"
       fi
     done"
-cat <<'NOTE'
+SITE_DROPIN=/etc/systemd/system/knapper.service.d/site.conf
+if ct "test -f $SITE_DROPIN"; then
+  HAS_DROPIN=1
+  ok "site drop-in present: $SITE_DROPIN"
+  cat <<'NOTE'
 
    ⛔ READ THE DIFFS. '-' is what is RUNNING, '+' is what the release SHIPS.
-      A '+' line is NOT an instruction to apply it. /etc is authoritative for
-      site config. knapper.service is EXPECTED to differ by this deployment's
-      site edits (AllowedHosts, the Access lines, MonitoringAudience,
-      Sync__MaxFileBytes, Vault__ArchivedPrefixes__*, Conventions__*,
-      Transfer__*, Download__*, Upload__*) —
-      copying the shipped file reverts those into a service that still starts
-      and still passes every check.
-
-      Edit /etc in place for a release change or a new required knob, then the
-      next step reads the result back. Copy a shipped unit ONLY when it carries
-      no site edits at all.
+      This deployment keeps its site values in the drop-in, so every unit above
+      should read "identical". One that DIFFERS is the release changing it:
+      back the installed copy up outside /etc/systemd/system, then install the
+      shipped file AS IT IS. Do not edit a unit — a value this deployment sets
+      for itself goes in the drop-in, which no release touches.
 NOTE
+else
+  HAS_DROPIN=0
+  warn "no site drop-in: this deployment's values are still edited INTO knapper.service"
+  cat <<'NOTE'
+
+   ⛔ READ THE DIFFS. '-' is what is RUNNING, '+' is what the release SHIPS.
+      A '+' line is NOT an instruction to apply it. knapper.service differs by
+      this deployment's site edits (AllowedHosts, the Access lines,
+      MonitoringAudience, Sync__MaxFileBytes, Vault__ArchivedPrefixes__*,
+      Conventions__*, Transfer__*, Download__*, Upload__*) — copying the
+      shipped file over it reverts those into a service that still starts and
+      still passes every check.
+
+      The way out is runbook §10.5: `site-conf.sh plan` prints the drop-in that
+      holds those values and proves it reproduces the running environment;
+      after that the shipped unit is installed unchanged and stays that way.
+      It can be done now, in another window, or after this run.
+
+      Until then: edit /etc in place for a release change or a new required
+      knob. Copy a shipped unit ONLY when it carries no site edits at all.
+NOTE
+fi
 gate_strict "Have you reviewed every diff above and applied by hand anything that needed applying?"
 
 # ────────────── 6b. Required environment — MEASURED ───────────
@@ -529,12 +553,14 @@ elif [ "$DRY_RUN" -eq 1 ]; then
 elif ! check_required_env "$(env_of_unit)"; then
   cat <<EDIT
 
-   Add the missing line(s) to /etc/systemd/system/knapper.service now, in
-   another window, then come back. A value with spaces needs the whole
+   Add the missing line(s) now, in another window, then come back — to
+   $SITE_DROPIN
+   if this deployment has that drop-in (§6 said so above), otherwise to
+   /etc/systemd/system/knapper.service. A value with spaces needs the whole
    assignment quoted: Environment="KEY=a value with spaces".
 
-   ⛔ Do NOT copy the shipped unit to get them — that reverts every other site
-      edit at once (see §6). Edit /etc in place.
+   ⛔ On a deployment WITHOUT the drop-in, do NOT copy the shipped unit to get
+      them — that reverts every other site edit at once (see §6).
 EDIT
   gate_strict "Applied the environment edit(s)? This re-reads the unit and will not take your word for it"
   check_required_env "$(env_of_unit_reloaded)" \
@@ -607,7 +633,15 @@ fi
 say "10. check-installed.sh"
 if [ "$DRY_RUN" -eq 0 ]; then
   ct "$INSTALL_DIR/ops/check-installed.sh; echo \"exit=\$?\"" || true
-  warn "exit=1 from the knapper.service site-config diff is expected. ZERO orphans is the thing to confirm."
+  if [ "$HAS_DROPIN" -eq 1 ]; then
+    warn "expect exit=0. Anything else is a unit that does not match the release, or something in /etc the release does not account for."
+    # Read-only: the unit is as shipped, the drop-in holds environment only,
+    # and unit + drop-in are what the service just started with.
+    ct "sh $INSTALL_DIR/ops/site-conf.sh check" \
+      || warn "site-conf.sh check did NOT pass — read it above before closing out"
+  else
+    warn "exit=1 from the knapper.service site-config diff is expected until the site values move to the drop-in (runbook §10.5). ZERO orphans is the thing to confirm."
+  fi
 fi
 
 # ─────────────────────── 11. closeout ─────────────────────────
