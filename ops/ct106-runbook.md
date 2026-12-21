@@ -1954,17 +1954,19 @@ What is different about this one upgrade:
 
 After this, every upgrade is §10.2 and every rollback is §10.4.
 
-### 10.7 Unattended patch updates — report mode
+### 10.7 Unattended patch updates
 
 `ops/knapper-update.sh` runs ON the CT, from the running release, and answers
 one question: is there a newer PATCH of the running minor that this host could
-take with nobody watching? **In this release it only answers.** It installs
-nothing, moves no link, touches no unit and restarts nothing; `--apply` is
-refused. Its one footprint outside its own state directory is the candidate's
+take with nobody watching? What it does with the answer is `UPDATE_MODE` in
+`/etc/knapper-update.conf`. **`report`, the default, only answers:** it
+installs nothing, moves no link, touches no unit and restarts nothing.
+**`apply` installs the patch** when every check below passed, and is
+described at the end of this section. Run report mode first, on every host. Its one footprint outside its own state directory is the candidate's
 `doctor`, which probes the vault root for writability exactly as a routine
-`doctor` does (the directory's mtime moves; no file is left). The point of running the verdict for a while before giving it hands
-is that every refusal below is one a person would otherwise meet at 08:30 with
-the service already down.
+`doctor` does (the directory's mtime moves; no file is left). The point of running the verdict for a while before giving it hands is that
+every refusal below is one apply mode would otherwise meet at 08:30 with
+nobody there.
 
 What it proves before it says "would install" — each is a refusal on failure:
 
@@ -2013,8 +2015,8 @@ changed, it cleared — never the same answer twice.
 
 | Exit | Meaning | Unit |
 |---|---|---|
-| 0 | up to date, or a candidate that passed everything (`WOULD INSTALL …`) | ok |
-| 1 | refused: a person is needed, and the report's `REFUSED` line says why | **failed** |
+| 0 | up to date; a candidate that passed everything (`WOULD INSTALL …`, report); or installed and verified (`INSTALLED …`, apply) | ok |
+| 1 | refused, or installed and rolled back: a person is needed, and the report says why | **failed** |
 | 3 | could not find out (GitHub unreachable, a download failed); the previous verdict stands and nothing is mailed | ok |
 | 2 | usage or configuration | failed |
 
@@ -2024,4 +2026,54 @@ tag is dropped), the last verdict, and the output of the last
 `check-installed.sh`, attestation check and `doctor`, which a refusal points
 at by name. It is never under `/tmp` — on an LXC that is RAM.
 
-While this is report-only, a `WOULD INSTALL` is acted on with §10.2 as before.
+In report mode a `WOULD INSTALL` is acted on with §10.2 as before.
+
+**Apply mode.** Turn it on only after report mode has judged at least one
+real patch correctly on this host, and after §10.4's rollback has been
+rehearsed here: apply mode's safety net IS that rollback.
+
+```sh
+pct exec 106 -- "${EDITOR:-vi}" /etc/knapper-update.conf
+#   UPDATE_MODE=apply
+#   UPDATE_VERIFY_URL=https://mcp.example.com/      the PUBLIC URL, never loopback
+#   UPDATE_VERIFY_ENV=/root/.knapper-verify.env     the file §6's verify sources
+pct exec 106 -- sh /opt/knapper/current/ops/knapper-update.sh --report --no-mail   # still only looks
+```
+
+Without both `UPDATE_VERIFY_*` values apply mode refuses to start (exit 2):
+it does not install what it cannot prove afterwards. `--report` on the
+command line always only looks, whatever the file says.
+
+What a run does once every check in the table above has passed, in
+`ops/deploy.sh`'s order:
+
+1. Confirms the loaded `knapper.service` runs from `current/`, and that there
+   is room. Unpacks into `/opt/knapper/releases/` beside the running release
+   and keeps the tarball in `/opt/knapper/`. Nothing running is touched yet,
+   and a failure here is an ordinary refusal.
+2. Moves `current` with `activate-release.sh` and restarts `knapper.service`.
+3. Waits up to `UPDATE_HEALTH_WAIT` seconds (default 60) for `/health` to
+   report the NEW build with status ok.
+4. `doctor` with the new process's environment, `verify` through the public
+   URL (a skipped check fails it, exactly like a failed one), and the new
+   release's `check-installed.sh`.
+
+**If anything in 2–4 fails it rolls back by itself:** `current` returns to the
+release that was running, the service is restarted, and `/health` must report
+that build again. The outcomes:
+
+| Report says | State of the host | What you do |
+|---|---|---|
+| `INSTALLED …` | new patch running and verified; `previous` is the old one | nothing. Rollback, if you ever want it, is §10.4 |
+| `ROLLED BACK …` | the OLD release is running again, healthy; the unit failed | read the named output file under `/var/lib/knapper-update/`. The patch is marked and will NOT be retried: fix the cause or wait for the next patch. To retry it, delete `/var/lib/knapper-update/failed-<v>+g<ref>` |
+| `ROLLBACK FAILED …` | **unknown, possibly down** | treat as an outage: §10.4 by hand. Afterwards delete `/var/lib/knapper-update/applying`; until then every run refuses |
+
+Two restarts is the most a bad patch costs: one onto it, one off it. The mark
+is why it is not two every morning.
+
+What apply mode never does: take a MINOR, edit `/etc`, install a unit, or
+delete an older release. Each applied patch therefore leaves one more release
+directory and tarball in `/opt/knapper/`; prune them with `ops/deploy.sh`'s
+retention on the next guided deploy, or by hand, keeping the running release
+and `previous`. A full disk makes step 1 refuse, which is safe and is also
+your reminder.

@@ -153,20 +153,29 @@ that is not 40 hex. `--build-local` is the escape hatch (`ops/publish.sh`).
   root would report on the wrong one; and `ops/deploy.sh` refuses to activate
   until the LOADED unit runs from `current/`, because the restart would
   otherwise bring back the old build with the link already moved.
-- **The unattended updater (`ops/knapper-update.sh`, runbook §10.7) is
-  REPORT-ONLY, and its checks are the contract for the day it is not.** It
-  runs on the host from the running release, takes only a higher PATCH of the
+- **The unattended updater (`ops/knapper-update.sh`, runbook §10.7) has two
+  modes, and apply is report plus hands, never report minus checks.** It runs
+  on the host from the running release, takes only a higher PATCH of the
   running minor, and refuses unless the candidate is attested (same flags as
   `deploy.sh`; the tag's commit must be 40 hex BEFORE `gh` sees it, because
   `gh` skips the digest check for an empty value) and is a patch in fact: the
   candidate's own `check-installed.sh` exits 0 against this `/etc`, its
   `ops/monitor/` is unchanged, its `doctor` passes with the service's
-  environment. Exit 1 is a refusal (a person is needed; the unit fails), exit 3
-  is "could not find out" (quiet, previous verdict kept) — collapsing the two
-  either pages on every network blip or hides a real refusal. It mails on a
-  CHANGED verdict only. It must contain no install, link or restart command
-  while it is report-only; `tests/shell/test_knapper_update.sh` pins that and
-  breaks each refusal alone.
+  environment. `UPDATE_MODE=apply` then installs in `deploy.sh`'s order and
+  re-proves on the running build (`/health` reports the NEW version, `doctor`,
+  public `verify` with zero skips, `check-installed.sh`). Any failure after
+  the link moved rolls back to the release that was running and MARKS the
+  candidate, so a bad patch costs two restarts once, not two every morning;
+  a rollback that does not come back healthy leaves `applying` in place and
+  every later run refuses until a person has looked. Apply refuses to start
+  without `UPDATE_VERIFY_URL` (https, never loopback) and `UPDATE_VERIFY_ENV`.
+  It never takes a minor, never writes `/etc`, never deletes a release. Exit 1
+  is a refusal or a rollback (the unit fails), exit 3 is "could not find out"
+  (quiet, previous verdict kept); it mails on a CHANGED verdict only, and a
+  successful install is keyed like "up to date" so the next morning is not
+  news. The unit file carries no mode: it is installed unchanged everywhere.
+  `tests/shell/test_knapper_update.sh` runs every refusal in BOTH modes and
+  breaks each post-install check alone.
 - **A patch release is one a host can take unattended**, so it may not change
   what a person installs by hand: anything under `ops/systemd/`,
   `ops/logrotate/` or `ops/monitor/` — a comment included, because extracting

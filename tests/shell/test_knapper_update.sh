@@ -1,12 +1,19 @@
 #!/bin/sh
 # ops/knapper-update.sh decides, with nobody watching, whether a host may take
-# a release. In report mode it installs nothing — so what is tested is the
-# VERDICT: that every condition it claims to check really refuses when it
-# fails (each beside the run that passes), that a refusal is told apart from
-# "could not find out", and that nothing the service uses is ever written.
+# a release. Two things are tested.
 #
-# The network and gh are stubbed on PATH; jq, tar and the real
-# check-installed.sh are used as they are.
+# The VERDICT: every condition it claims to check really refuses when it fails
+# (each beside the run that passes), in BOTH modes; a refusal is told apart
+# from "could not find out"; and report mode never writes anything the service
+# uses.
+#
+# The APPLY: a candidate that passed is installed the way ops/deploy.sh does
+# it, and every way the new build can fail after the link has moved ends with
+# the old release running again, the candidate marked so it is not retried,
+# and exactly two restarts — never a host left on a build nobody verified.
+#
+# The network, gh and systemctl are stubbed on PATH; jq, tar, and the real
+# check-installed.sh and activate-release.sh are used as they are.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -56,6 +63,34 @@ cat > "$BIN/gh" <<'EOF'
 printf '%s\n' "$*" >> "$FIX/gh.log"
 exit "$(cat "$FIX/gh-rc" 2>/dev/null || echo 0)"
 EOF
+# systemctl: `show` answers from fixture files; `restart knapper.service` is
+# the service coming up on whatever <base>/current points at — or failing to,
+# in the ways a real one can.
+cat > "$BIN/systemctl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FIX/systemctl.log"
+case "$1 ${2:-}" in
+    "show knapper.service")
+        case "$*" in
+            *ExecStart*) echo "{ path=$(cat "$FIX/execstart") ; argv[]=$(cat "$FIX/execstart") ; ignore_errors=no }" ;;
+            *MainPID*) echo 0 ;;
+        esac ;;
+    "restart knapper.service")
+        if [ -e "$FIX/restart-fails-once" ]; then mv "$FIX/restart-fails-once" "$FIX/restart-failed"; exit 1; fi
+        v=$(readlink "$FIX/opt/current"); v=${v#releases/}
+        # A build that leaves /etc not matching itself while it runs (and only then).
+        if [ -e "$FIX/etc-drift-on" ]; then
+            grep -v '^# drift$' "$FIX/etc/knapper.service" > "$FIX/etc/.k"; cat "$FIX/etc/.k" > "$FIX/etc/knapper.service"; rm "$FIX/etc/.k"
+            if [ "$v" = "$(cat "$FIX/etc-drift-on")" ]; then echo '# drift' >> "$FIX/etc/knapper.service"; fi
+        fi
+        if [ -e "$FIX/health-dead" ]; then mv "$FIX/http/health" "$FIX/http/health.gone" 2>/dev/null; exit 0; fi
+        if [ -e "$FIX/never-starts" ] && [ "$v" = "$(cat "$FIX/never-starts")" ]; then exit 0; fi
+        st=ok
+        if [ -e "$FIX/unhealthy" ] && [ "$v" = "$(cat "$FIX/unhealthy")" ]; then st=degraded; fi
+        printf '{"status":"%s","version":"%s","vault":{"conflictFiles":[]},"sync":{"mutationsAllowed":true,"blockedReason":null}}' "$st" "$v" > "$FIX/http/health" ;;
+esac
+exit 0
+EOF
 cat > "$BIN/sendmail" <<'EOF'
 #!/bin/sh
 { echo "=== MESSAGE"; cat; } >> "$FIX/mailbox"
@@ -70,7 +105,26 @@ chmod +x "$BIN"/*
 # tree <dir> <version> — an unpacked release whose CLI is a script.
 tree() {
     mkdir -p "$1/cli" "$1/mcp" "$1/ops/systemd" "$1/ops/logrotate" "$1/ops/monitor"
-    printf '#!/bin/sh\ncase "$1" in version) echo %s ;; doctor) [ -n "${Vault__RootPath:-}" ] || { echo "FAIL  no environment"; exit 1; }; echo "ok    one"; echo "ok    two" ;; esac\n' "$2" > "$1/cli/knapper"
+    # doctor fails when <three levels up>/doctor-fails-after exists: that is
+    # <base> for an INSTALLED release and somewhere else for the staged copy,
+    # so a test can fail the post-install doctor alone. verify needs the
+    # variable only the credentials file supplies.
+    cat > "$1/cli/knapper" <<EOF
+#!/bin/sh
+here=\$(cd "\$(dirname "\$0")" && pwd)
+case "\$1" in
+    version) echo $2 ;;
+    doctor)
+        [ -n "\${Vault__RootPath:-}" ] || { echo "FAIL  no environment"; exit 1; }
+        [ ! -e "\$here/../../../doctor-fails-after" ] || { echo "FAIL  after install"; exit 1; }
+        echo "ok    one"; echo "ok    two" ;;
+    verify)
+        printf '%s\\n' "\$*" >> "\$FIX/verify.log"
+        [ "\${CF_TEST_TOKEN:-}" = from-env-file ] || { echo "0 ok, 1 failed, 0 skipped"; exit 1; }
+        cat "\$FIX/verify-out" 2>/dev/null || echo "17 ok, 0 failed, 0 skipped"
+        exit "\$(cat "\$FIX/verify-rc" 2>/dev/null || echo 0)" ;;
+esac
+EOF
     printf '#!/bin/sh\n' > "$1/mcp/Knapper.Mcp"
     chmod +x "$1/cli/knapper" "$1/mcp/Knapper.Mcp"
     cp "$ROOT/ops/check-installed.sh" "$ROOT/ops/activate-release.sh" "$1/ops/"
@@ -79,9 +133,11 @@ tree() {
     printf 'monitor v1\n' > "$1/ops/monitor/knapper-monitor.sh"
 }
 
-# new_case <name> — a healthy host on $RUN with a good $NEW published.
+# new_case <name> — a healthy host on $RUN with a good $NEW published. The
+# config is report mode unless CASE_MODE=apply.
+CASE_MODE=report
 new_case() {
-    FIX="$TMPROOT/$1"; export FIX
+    FIX="$TMPROOT/$CASE_MODE-$1"; export FIX
     BASE="$FIX/opt"; ETC="$FIX/etc"; LR="$FIX/logrotate"; STATE="$FIX/state"
     mkdir -p "$FIX/http" "$BASE/releases" "$ETC" "$LR"
     tree "$BASE/releases/$RUN" "$RUN"
@@ -89,6 +145,11 @@ new_case() {
     cp "$BASE/current/ops/systemd/knapper.service" "$ETC/"
     cp "$BASE/current/ops/logrotate/knapper-sync-log" "$LR/"
     printf 'UPDATE_REPO=owner/knapper\nUPDATE_MAILTO=ops@example.com\n' > "$FIX/conf"
+    if [ "$CASE_MODE" = apply ]; then
+        printf 'UPDATE_MODE=apply\nUPDATE_VERIFY_URL=https://mcp.example.com/\nUPDATE_VERIFY_ENV=%s\nUPDATE_HEALTH_WAIT=4\nUPDATE_HEALTH_POLL=0\n' "$FIX/verify.env" >> "$FIX/conf"
+    fi
+    echo 'CF_TEST_TOKEN=from-env-file' > "$FIX/verify.env"
+    echo "$BASE/current/mcp/Knapper.Mcp" > "$FIX/execstart"
     printf 'PATH=/usr/bin:/bin\0Vault__RootPath=/vault\0' > "$FIX/environ"
     printf '{"status":"ok","version":"%s","vault":{"conflictFiles":[]},"sync":{"mutationsAllowed":true,"blockedReason":null}}' "$RUN" > "$FIX/http/health"
     releases v1.4.2 v1.4.3
@@ -126,7 +187,7 @@ assets() {
     printf '{"assets":[%s]}' "$_j" > "$FIX/http/release"
 }
 run() {
-    : > "$FIX/gh.log"
+    : > "$FIX/gh.log"; : > "$FIX/systemctl.log"
     OUT=$(PATH="$BIN:$PATH" "$SCRIPT" --config "$FIX/conf" --base "$BASE" --state-dir "$STATE" \
         --health-url http://127.0.0.1:1/health --systemd-dir "$ETC" --logrotate-dir "$LR" \
         --environ "$FIX/environ" "$@" 2>&1)
@@ -134,6 +195,7 @@ run() {
 }
 # Everything the service uses: the install tree and /etc.
 snapshot() { ( cd "$FIX" && find opt etc logrotate | sort | xargs ls -ld | awk '{ print $1, $5, $NF }' ); }
+restarts() { grep -c '^restart ' "$FIX/systemctl.log" 2>/dev/null || true; }
 mails() { grep -c '^=== MESSAGE' "$FIX/mailbox" 2>/dev/null || true; }
 
 # ---- 1. the good candidate: WOULD INSTALL, and nothing was touched --------
@@ -209,9 +271,11 @@ refused() {
     case "$OUT" in *"WOULD INSTALL"*) fail "$1: reached WOULD INSTALL" ;; esac
     [ "$(snapshot)" = "$_before" ] || fail "$1: the install tree or /etc changed"
     [ ! -e "$STATE/lock" ] || fail "$1: the lock was left behind"
+    [ "$(restarts)" = 0 ] || fail "$1: the service was restarted on a refusal"
 }
 health() { printf '%s' "$1" > "$FIX/http/health"; }
 
+refusal_cases() {
 # the host
 new_case h_down; rm "$FIX/http/health"; refused "service down" "/health did not answer"
 new_case h_dirty; health "{\"status\":\"ok\",\"version\":\"$RUN.dirty\",\"vault\":{\"conflictFiles\":[]},\"sync\":{\"mutationsAllowed\":true}}"
@@ -270,6 +334,12 @@ refused "a patch that changes the monitor kit" "changes ops/monitor"
 new_case p_doctor; tree "$FIX/cand" "$NEW"
 printf '#!/bin/sh\ncase "$1" in version) echo %s ;; doctor) echo "FAIL  ripgrep 16+ required"; exit 1 ;; esac\n' "$NEW" > "$FIX/cand/cli/knapper"; candidate
 refused "a candidate whose doctor fails on this host" "doctor did not pass"
+}
+# Every refusal holds in BOTH modes: apply adds steps after the checks, it
+# does not get to skip one.
+CASE_MODE=report; refusal_cases
+CASE_MODE=apply; refusal_cases
+CASE_MODE=report
 
 # ---- 6. "could not find out" is not a refusal, and is quiet ---------------
 new_case t_list; run; first=$(mails)             # a verdict exists (would-install), mailed once
@@ -297,9 +367,17 @@ run
 
 # ---- 8. usage, configuration, concurrency ---------------------------------
 new_case usage
+# Apply is refused outright without the means to PROVE the result.
 run --apply
-[ "$STATUS" -eq 2 ] || fail "--apply exited $STATUS, expected 2 (report mode only)"
-[ ! -e "$STATE" ] || fail "--apply did something before refusing"
+[ "$STATUS" -eq 2 ] || fail "--apply with no UPDATE_VERIFY_URL exited $STATUS, expected 2: $OUT"
+[ ! -e "$STATE" ] || fail "an unconfigured --apply did something before refusing"
+printf 'UPDATE_REPO=owner/knapper\nUPDATE_MODE=apply\nUPDATE_VERIFY_URL=https://mcp.example.com/\nUPDATE_VERIFY_ENV=%s\n' "$FIX/absent.env" > "$FIX/conf"
+run; [ "$STATUS" -eq 2 ] || fail "apply with an unreadable UPDATE_VERIFY_ENV exited $STATUS, expected 2"
+printf 'UPDATE_REPO=owner/knapper\nUPDATE_MODE=apply\nUPDATE_VERIFY_URL=http://127.0.0.1:3535/\nUPDATE_VERIFY_ENV=%s\n' "$FIX/verify.env" > "$FIX/conf"
+run; [ "$STATUS" -eq 2 ] || fail "apply with a non-https (loopback) verify URL exited $STATUS, expected 2"
+printf 'UPDATE_REPO=owner/knapper\nUPDATE_MODE=sometimes\n' > "$FIX/conf"
+run; [ "$STATUS" -eq 2 ] || fail "UPDATE_MODE=sometimes exited $STATUS, expected 2"
+[ ! -e "$STATE" ] || fail "a bad configuration did something before refusing"
 run --nonsense; [ "$STATUS" -eq 2 ] || fail "an unknown flag exited $STATUS"
 OUT=$(PATH="$BIN:$PATH" "$SCRIPT" --config "$FIX/absent" --base "$BASE" --state-dir "$STATE" 2>&1); [ $? -eq 2 ] || fail "a missing config did not exit 2"
 for bad in 'owner' 'owner/name/extra' 'owner/na me' '../x' ''; do
@@ -315,11 +393,127 @@ echo 999999 > "$STATE/lock/pid"
 run
 [ "$STATUS" -eq 0 ] || fail "a stale lock blocked the run (exit $STATUS): $OUT"
 
-# ---- 9. report mode cannot install: the script has no way to ---------------
-# Belt and braces for the claim in its header. Nothing in it writes under the
-# install base, moves a link, or talks to systemd beyond reading a PID.
-grep -nE '^[^#]*(activate-release\.sh|systemctl (restart|start|stop|daemon-reload|enable)|ln -s)' "$SCRIPT" \
-    | grep -v 'for _need in' && fail "knapper-update.sh contains an install or restart command — report mode must have no hands"
+# ---- 9. report mode has no hands ------------------------------------------
+# The default, and --report over an apply config: a good candidate, and not
+# one restart, link move or file under the install base.
+new_case hands; before=$(snapshot); run
+[ "$(restarts)" = 0 ] || fail "report mode restarted the service"
+[ "$(snapshot)" = "$before" ] || fail "report mode changed the install tree"
+CASE_MODE=apply; new_case hands_flag; CASE_MODE=report
+before=$(snapshot); run --report
+case "$OUT" in *"WOULD INSTALL $NEW"*) ;; *) fail "--report over an apply config did not just report: $OUT" ;; esac
+[ "$(restarts)" = 0 ] || fail "--report over an apply config restarted the service"
+[ "$(snapshot)" = "$before" ] || fail "--report over an apply config changed the install tree"
+
+# ---- 10. apply: the good path ----------------------------------------------
+CASE_MODE=apply
+etc_snapshot() { ( cd "$FIX" && cat etc/* logrotate/* | cksum ); }
+on_release() { [ "$(readlink "$BASE/current")" = "releases/$1" ] && [ "$(jq -r .version "$FIX/http/health")" = "$1" ]; }
+
+new_case a_good; etc_before=$(etc_snapshot)
+run
+[ "$STATUS" -eq 0 ] || fail "apply of a good candidate exited $STATUS: $OUT"
+case "$OUT" in *"INSTALLED $NEW over $RUN"*) ;; *) fail "no INSTALLED verdict: $OUT" ;; esac
+on_release "$NEW" || fail "after apply the host is not on $NEW (current=$(readlink "$BASE/current"))"
+[ "$(readlink "$BASE/previous")" = "releases/$RUN" ] || fail "previous does not name the release that was running"
+[ -d "$BASE/releases/$RUN" ] || fail "apply removed the old release — that is the rollback"
+[ -f "$BASE/$TAR" ] || fail "the tarball was not kept beside the releases"
+[ "$(restarts)" = 1 ] || fail "a clean apply restarted $(restarts) times, expected 1"
+[ "$(etc_snapshot)" = "$etc_before" ] || fail "apply wrote to /etc"
+[ ! -e "$STATE/applying" ] || fail "the in-progress marker was left after a clean apply"
+[ ! -e "$BASE/releases/$NEW.partial" ] || fail "a .partial directory was left behind"
+grep -q -- "--url https://mcp.example.com/ --expect-this-version --expect-access" "$FIX/verify.log" \
+    || fail "verify was not run through the public URL with both expectations: $(cat "$FIX/verify.log" 2>/dev/null)"
+[ "$(mails)" = 1 ] || fail "a clean apply sent $(mails) mails, expected 1"
+grep -q "INSTALLED" "$FIX/mailbox" || fail "the mail does not say INSTALLED"
+# The next morning: up to date, the same answer — no second mail, no restart.
+run
+[ "$STATUS" -eq 0 ] || fail "the run after an apply exited $STATUS: $OUT"
+case "$OUT" in *"up to date"*) ;; *) fail "the run after an apply is not 'up to date': $OUT" ;; esac
+[ "$(mails)" = 1 ] || fail "'up to date' after an install mailed again"
+[ "$(restarts)" = 0 ] || fail "the run after an apply restarted the service"
+
+# An identical, already-unpacked release directory is used; a different one is not.
+new_case a_reuse; mkdir -p "$BASE/releases/$NEW"; ( cd "$FIX/cand" && tar -cf - . ) | ( cd "$BASE/releases/$NEW" && tar -xf - )
+run
+[ "$STATUS" -eq 0 ] || fail "an identical pre-unpacked release was not used: $OUT"
+on_release "$NEW" || fail "apply over an identical pre-unpacked release did not land on $NEW"
+new_case a_foreign; mkdir -p "$BASE/releases/$NEW/cli"; echo other > "$BASE/releases/$NEW/cli/knapper"
+refused "a different tree already at releases/<new>" "not identical to the verified release"
+on_release "$RUN" || fail "a foreign release directory moved the host off $RUN"
+
+# The restart must load what the link points at.
+new_case a_exec; echo /opt/elsewhere/mcp/Knapper.Mcp > "$FIX/execstart"
+refused "a unit that does not run from current/" "does not run"
+[ ! -e "$BASE/releases/$NEW" ] || fail "a refused apply unpacked into releases/"
+
+# Apply takes patches only.
+new_case a_minor; releases v1.4.2 v1.5.0
+run
+[ "$(restarts)" = 0 ] || fail "apply mode restarted for a newer MINOR"
+on_release "$RUN" || fail "apply mode took a newer MINOR"
+
+# ---- 11. apply: every failure after the switch rolls back -------------------
+# rolled_back <case> <fragment> — after the case's setup.
+rolled_back() {
+    _etc=$(etc_snapshot)
+    run
+    [ "$STATUS" -eq 1 ] || fail "$1: exited $STATUS, expected 1: $OUT"
+    case "$OUT" in *"ROLLED BACK"*"$2"*) ;; *) fail "$1: no ROLLED BACK verdict naming '$2': $OUT" ;; esac
+    case "$OUT" in *"INSTALLED $NEW"*) fail "$1: reported INSTALLED" ;; esac
+    on_release "$RUN" || fail "$1: the host is not back on $RUN (current=$(readlink "$BASE/current"), health=$(jq -r .version "$FIX/http/health" 2>/dev/null))"
+    [ "$(restarts)" = 2 ] || fail "$1: $(restarts) restarts, expected exactly 2 (onto the new build, back to the old)"
+    [ -e "$STATE/failed-$NEW" ] || fail "$1: the candidate was not marked failed"
+    [ ! -e "$STATE/applying" ] || fail "$1: the in-progress marker was left after a completed rollback"
+    [ "$(mails)" = 1 ] || fail "$1: $(mails) mails, expected 1"
+    # The next morning: refused, NOT tried again — no restart, no second mail.
+    run
+    [ "$STATUS" -eq 1 ] || fail "$1: the run after a rollback exited $STATUS, expected 1"
+    case "$OUT" in *"failed on this host and was rolled back"*) ;; *) fail "$1: the run after a rollback did not refuse the marked release: $OUT" ;; esac
+    [ "$(restarts)" = 0 ] || fail "$1: a release that failed yesterday was restarted into again"
+    [ "$(mails)" = 1 ] || fail "$1: the same failure mailed again the next day"
+}
+new_case r_restart; : > "$FIX/restart-fails-once"
+rolled_back "a restart that fails" "restart knapper.service failed"
+new_case r_never; echo "$NEW" > "$FIX/never-starts"
+rolled_back "a new build that never answers /health" "did not report $NEW"
+new_case r_unhealthy; echo "$NEW" > "$FIX/unhealthy"
+rolled_back "a new build whose /health is not ok" "did not report $NEW"
+new_case r_doctor; : > "$BASE/doctor-fails-after"
+rolled_back "a doctor that fails on the running build" "doctor failed"
+new_case r_verify; echo 1 > "$FIX/verify-rc"; echo "16 ok, 1 failed, 0 skipped" > "$FIX/verify-out"
+rolled_back "a failed public verify" "verify through the public URL"
+# A skip is a check that did not run: exit 0 with a skip is not a pass.
+new_case r_skip; echo "16 ok, 0 failed, 1 skipped" > "$FIX/verify-out"
+rolled_back "a public verify with a skipped check" "verify through the public URL"
+# Credentials that are not supplied fail verify; they must come from the file.
+new_case r_creds; : > "$FIX/verify.env"
+rolled_back "verify without its credentials" "verify through the public URL"
+new_case r_etc; echo "$NEW" > "$FIX/etc-drift-on"
+rolled_back "check-installed failing on the running build" "check-installed.sh failed"
+
+# Clearing the mark is a person's decision, and it is honoured.
+new_case r_retry; echo 1 > "$FIX/verify-rc"; run
+rm "$FIX/verify-rc" "$STATE/failed-$NEW"
+run
+[ "$STATUS" -eq 0 ] || fail "a retry after the mark was cleared exited $STATUS: $OUT"
+on_release "$NEW" || fail "a retry after the mark was cleared did not install"
+
+# ---- 12. apply: a rollback that does not come back, and an interrupted run --
+new_case d_dead; : > "$FIX/health-dead"
+run
+[ "$STATUS" -eq 1 ] || fail "a failed rollback exited $STATUS, expected 1"
+case "$OUT" in *"ROLLBACK FAILED"*) ;; *) fail "a failed rollback was not called one: $OUT" ;; esac
+case "$OUT" in *"ROLLED BACK —"*) fail "a failed rollback claimed to have rolled back" ;; esac
+[ -e "$STATE/applying" ] || fail "a failed rollback removed the in-progress marker"
+grep -q "ROLLBACK FAILED" "$FIX/mailbox" || fail "a failed rollback did not mail"
+# The next run does not guess: it refuses until a person has looked.
+mv "$FIX/http/health.gone" "$FIX/http/health"; rm "$FIX/health-dead"
+run
+[ "$STATUS" -eq 1 ] || fail "a run over an interrupted apply exited $STATUS, expected 1"
+case "$OUT" in *"earlier apply was interrupted"*) ;; *) fail "an interrupted apply was not refused: $OUT" ;; esac
+[ "$(restarts)" = 0 ] || fail "a run over an interrupted apply restarted the service"
+CASE_MODE=report
 
 if [ "$FAILURES" -ne 0 ]; then
     echo "knapper-update: $FAILURES assertion(s) failed" >&2
