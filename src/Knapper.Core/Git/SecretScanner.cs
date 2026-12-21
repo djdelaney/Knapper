@@ -65,7 +65,20 @@ public static partial class SecretScanner
     // whitespace follows `=` only when it also precedes it (INI:
     // `key = value`) or a quote opens the value (`KEY= "value"`); `:` keeps
     // its free spacing (YAML, JSON).
-    [GeneratedRegex("""(?i)(api[_-]?key|secret|token|passwd|password)["']?(?:\s*:\s*["']?|=["']?|\s+=\s*["']?|=\s+["'])[A-Za-z0-9_\-/+]{20,}""")]
+    //
+    // The value is NOT an absolute path under a well-known root. A note that
+    // records WHERE a credential lives is the opposite of a leak, and the
+    // forms that say so put the path right after the name: systemd's
+    // `LoadCredential=gh-token:/etc/app/gh-token`, a compose secret mount
+    // `./token:/run/secrets/api-token`, `token: /var/lib/app/token`. `/` has to
+    // stay in the value class (base64), so such a path read as a 28-character
+    // key and refused every vault commit for ninety minutes (2026-12-21).
+    // The exemption is the ROOT LIST, deliberately not "starts with `/`": one
+    // base64 secret in 64 starts with `/`, and about half of those hold a
+    // second one, so a shape test would wave real keys through. A secret
+    // opening with `/etc/` by chance is one in a billion. The roots are
+    // case-sensitive inside a case-insensitive pattern for the same reason.
+    [GeneratedRegex("""(?i)(api[_-]?key|secret|token|passwd|password)["']?(?:\s*:\s*["']?|=["']?|\s+=\s*["']?|=\s+["'])(?!(?-i:/(?:etc|run|var|opt|usr|srv|mnt|tmp|home|root|proc|sys|dev|data|config|secrets|Users|Volumes|volume[0-9]+)/))[A-Za-z0-9_\-/+]{20,}""")]
     private static partial Regex ApiKeyLike();
 
     [GeneratedRegex(@"\b(sk-[A-Za-z0-9_\-]{20,}|Bearer\s+[A-Za-z0-9_\-\.=]{30,})")]

@@ -519,6 +519,16 @@ public sealed class GitCommitJobTests : IDisposable
     [InlineData("DB_PASSWORD=abcdefghij0123456789xyz", "api-key-like")]
     [InlineData("DB_PASSWORD= \"abcdefghij0123456789xyz\"", "api-key-like")]
     [InlineData("password = abcdefghij0123456789xyz", "api-key-like")]
+    // The path exemption's twins: `/` alone exempts nothing. A base64 value
+    // may open with one, hold several, or sit under a segment that merely
+    // LOOKS like a root (wrong case, no trailing slash, not at the start).
+    [InlineData("token: /Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5", "api-key-like")]
+    [InlineData("secret=/aB3/dE6+gH9/jK2mN5pQ8sT1vW4", "api-key-like")]
+    [InlineData("token:/ETC/abcdefghij0123456789xyz", "api-key-like")]
+    [InlineData("token:/etcabcdefghij0123456789xyz", "api-key-like")]
+    [InlineData("token:abcdefghij/etc/0123456789xyz", "api-key-like")]
+    // ...and a path on the line does not excuse a real value elsewhere on it.
+    [InlineData("gh-token:/etc/app/gh-token-file-name api_key=abcdefghij0123456789xyz", "api-key-like")]
     public void Secret_scanner_catches_common_shapes(string line, string kind) =>
         SecretScanner.Scan("f.md", line).ShouldContain(f => f.Kind == kind);
 
@@ -535,6 +545,14 @@ public sealed class GitCommitJobTests : IDisposable
     // blanking its password variable and passing it as -password $P).
     [InlineData("docker exec -e SERVICE_TOKEN= -e SERVICE_PASSWORD= some_addon_container_name influx -password $P")]
     [InlineData("env API_KEY= another_long_program_argument_x cmd")]
+    // WHERE a credential lives is not the credential (2026-12-21: the first
+    // line below, in a table cell, refused every commit for ninety minutes).
+    [InlineData("| Token | `LoadCredential=gh-token:/etc/mailvec-update/gh-token` (root 0600) |")]
+    [InlineData("      - ./secrets/api-token:/run/secrets/upstream-api-token:ro")]
+    [InlineData("token: /var/lib/some-service/credentials/token")]
+    [InlineData("PASSWORD_FILE=/run/secrets/database-password")]
+    [InlineData("secret = \"/Users/someone/Library/Application-Support/app/key\"")]
+    [InlineData("api_key: /volume1/docker/stack/secrets/api-key")]
     public void Secret_scanner_leaves_ordinary_prose_alone(string line) =>
         SecretScanner.Scan("f.md", line).ShouldBeEmpty();
 }
