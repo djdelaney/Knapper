@@ -347,7 +347,7 @@ case "$out" in *LOADED*) ;; *) fail "ops/deploy.env.example does not load: $out"
 out=$(KNAPPER_DEPLOY_ENV="$EXAMPLE" KNAPPER_TUNNEL_UNIT='x; rm -rf /' lib 'load_config' || true)
 case "$out" in *"not a systemd unit name"*) ;; *) fail "a tunnel unit that is not a unit name must refuse — it is interpolated into a remote command: $out" ;; esac
 
-# ── §2 tunnel report (cloudflared upgraded by hand; every deploy says where it stands)
+# ── §2 tunnel report (no release upgrades cloudflared; every deploy says where it stands)
 # The probe runs on the host as one remote shell string: quoting mistakes there
 # fail silently into an empty report, so it must at least parse.
 probe_cmd=$(lib 'tunnel_probe_command cloudflared.service')

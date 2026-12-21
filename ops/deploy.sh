@@ -49,7 +49,7 @@
 #   §2  the running version IS the rollback target, and a rollback path is only
 #       printed once the tarball for it is proven present on the host. It also
 #       REPORTS the tunnel's cloudflared against the host's apt candidate —
-#       upgraded by hand, so nothing else would ever say it is behind.
+#       no release ships or upgrades it, so nothing else here says it is behind.
 #   §5  the release is unpacked BESIDE the running one, into
 #       <install>/releases/<version>/. Nothing running is touched, so this is
 #       not the point of no return — §7 is.
@@ -206,12 +206,19 @@ check_doctor_output() {
   return 0
 }
 
-# §2's tunnel report. cloudflared is upgraded BY HAND (Dan's choice,
-# 2026-10-26: the one process holding the tunnel credential does not change
-# unreviewed), and nothing else here looks at it — CT 106 sat on 2026.9.3
-# through four releases, a CA-compromise fix among them, until Cloudflare
-# emailed. So every deploy SAYS where it stands. It reports and never stops a
-# run: the tunnel is not what is being deployed.
+# §2's tunnel report. No Knapper release ships or upgrades cloudflared, and
+# nothing else here looks at it. HOW it is upgraded is site policy: by hand
+# (the one process holding the tunnel credential does not change unreviewed),
+# or unattended through the host's own apt (runbook §6). Left to "by hand" and
+# nobody's job, one deployment sat on 2026.9.3 through four releases, a
+# CA-compromise fix among them, until Cloudflare emailed. So every deploy SAYS
+# where it stands, under either policy: on a host that upgrades it unattended,
+# BEHIND means that path has stopped working, which is the thing to find out.
+# It reports and never stops a run: the tunnel is not what is being deployed.
+#
+# The "REPLACED on disk" case below matters most on an unattended host: the
+# package upgrades the binary and does NOT restart the unit, so the old one
+# keeps serving until something restarts it.
 #
 # The yardstick is the host's OWN apt cache (refreshed daily by
 # APT::Periodic), not a vendor URL: this file must stay site-agnostic AND
@@ -270,7 +277,7 @@ tunnel_report() {
   if ! [[ "$candidate" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
     warn "tunnel: cloudflared $running — not installed from apt, so no candidate to compare against; check the release page by hand"
   elif ver_lt "$running" "$candidate"; then
-    warn "tunnel: cloudflared $running is BEHIND $candidate — upgrade by hand: apt-get install --only-upgrade cloudflared && systemctl restart $unit, then re-run verify"
+    warn "tunnel: cloudflared $running is BEHIND $candidate — apt-get install --only-upgrade cloudflared && systemctl restart $unit, then re-run verify. If this host upgrades it unattended, find out why that did not happen"
   else
     ok "tunnel: cloudflared $running is the newest the host's apt offers"
   fi
