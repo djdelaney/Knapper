@@ -15,7 +15,7 @@
 # file.
 #
 # ⚠️ This is NOT a canary, and cannot become one by accident: ExecStart is the
-# SAME /opt/knapper/mcp/Knapper.Mcp production runs, so an upgrade replaces the
+# SAME /opt/knapper/current/mcp/Knapper.Mcp production runs, so an upgrade replaces the
 # binary under both instances at once and restarts them together. It differs
 # from production in environment only. If you ever want it to hold the previous
 # or next build instead, that takes a second install path here — not a second
@@ -34,8 +34,8 @@ After=network-online.target
 Type=simple
 User=knapper
 Group=knapper
-WorkingDirectory=/opt/knapper/mcp
-ExecStart=/opt/knapper/mcp/Knapper.Mcp
+WorkingDirectory=/opt/knapper/current/mcp
+ExecStart=/opt/knapper/current/mcp/Knapper.Mcp
 Restart=no
 SyslogIdentifier=knapper-smoke
 

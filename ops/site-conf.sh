@@ -7,8 +7,8 @@
 # two moments that arrangement needs proof. Runs INSIDE the service host, from
 # the unpacked artifact, and WRITES NOTHING in either mode.
 #
-#   sh /opt/knapper/ops/site-conf.sh plan  > /root/site.conf.proposed
-#   sh /opt/knapper/ops/site-conf.sh check
+#   sh /opt/knapper/current/ops/site-conf.sh plan  > /root/site.conf.proposed
+#   sh /opt/knapper/current/ops/site-conf.sh check
 #
 # plan   For a deployment whose site values are still edited INTO
 #        /etc/systemd/system/knapper.service (every deployment before 0.18.0).
@@ -49,7 +49,11 @@
 # difference it exists to rule out. Move such a line by hand, then `check`.
 set -u
 
-ROOT=/opt/knapper
+# The release this copy of the script belongs to: it ships in <root>/ops/, and
+# what it compares /etc against is the tree beside it. Derived, so the same
+# file answers for /opt/knapper/current, for a release staged but not yet
+# active (/opt/knapper/releases/<version>), and for an in-place install.
+ROOT=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
 SYSTEMD_DIR=/etc/systemd/system
 ENVIRON_FILE=
 MODE=

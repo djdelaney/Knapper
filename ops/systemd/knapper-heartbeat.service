@@ -20,7 +20,7 @@ Description=Knapper sync-health heartbeat probe
 Type=oneshot
 User=knapper
 Group=knapper
-ExecStart=/opt/knapper/ops/sync-heartbeat.sh /var/lib/knapper/sync-heartbeat
+ExecStart=/opt/knapper/current/ops/sync-heartbeat.sh /var/lib/knapper/sync-heartbeat
 
 # systemd populates HOME for User= units (verified on CT 106 2026-08-13 via
 # `systemd-run --uid=knapper`), so the script's default state path resolves.

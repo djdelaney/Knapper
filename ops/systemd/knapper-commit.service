@@ -7,8 +7,8 @@ Description=Knapper vault git snapshot
 Type=oneshot
 User=knapper
 Group=knapper
-WorkingDirectory=/opt/knapper/cli
-ExecStart=/opt/knapper/cli/knapper commit
+WorkingDirectory=/opt/knapper/current/cli
+ExecStart=/opt/knapper/current/cli/knapper commit
 Environment=Vault__RootPath=/vault
 Environment=Vault__LockDirectory=/var/lib/knapper/locks
 # No Vault__AuditLogPath here, deliberately: the commit job writes no audit

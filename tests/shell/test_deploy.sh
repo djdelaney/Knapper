@@ -179,6 +179,89 @@ out=$(echo yes | retention_run 1 0 0 0.11.1)
     || fail "verified prune must leave exactly the keep pair — left: $(remaining); output: $out"
 grep -q '^rm -f -- ' "$SSHLOG" || fail "verified prune sent no rm: $(cat "$SSHLOG")"
 
+# ── release directories follow the same keep pair ───────────────────────────
+out=$(lib 'release_dir_drops 1.2.4+gabcdef0 1.2.3+g0123456 1.2.2+g1111111 1.2.3+g0123456 1.2.4+gabcdef0 1.0.0' | tr '\n' ' ')
+[ "$out" = "1.2.2+g1111111 1.0.0 " ] || fail "release_dir_drops must drop exactly the versions outside the keep pair: '$out'"
+out=$(lib 'release_dir_drops 1.2.4+gabcdef0 1.2.4+gabcdef0 1.2.3+g0123456 1.2.4+gabcdef0')
+[ -z "$out" ] || fail "a same-version re-deploy must drop no directory: '$out'"
+# A name that is not a version is never offered for deletion: it is not this
+# script's, and it would be interpolated into rm -rf.
+out=$(lib 'release_dir_drops a b 1.2.2+g1111111.partial lost+found .. "1.2.2+g1111111 /etc" 1.2.3+g0123456.dirty' | tr '\n' ' ')
+[ -z "$out" ] || fail "release_dir_drops offered a non-version name: '$out'"
+out=$(lib 'prune_dirs_command /o/releases 1.2.2+g1111111 1.0.0')
+[ "$out" = "rm -rf -- /o/releases/1.2.2+g1111111 /o/releases/1.0.0" ] || fail "prune_dirs_command is malformed: '$out'"
+out=$(lib 'prune_dirs_command /o/releases ../../etc && echo BUILT' || true)
+case "$out" in *BUILT*) fail "prune_dirs_command built an rm for a non-version: $out" ;; esac
+
+# ── §11b with release directories and the pre-0.19 in-place tree ────────────
+# Running build 0.11.2 (just verified), rollback target 0.11.1.
+DFIX="$TMPROOT/install-dirs"
+dirs_run() { # VERIFY_OK DRY_RUN NO_PRUNE CUR_VER; stdin = gate answer
+    : > "$SSHLOG"
+    SSHLOG="$SSHLOG" KNAPPER_DEPLOY_LIB=1 bash -c '
+        set -euo pipefail; . "$0"
+        INSTALL_DIR=$1 VERIFY_OK=$2 DRY_RUN=$3 NO_PRUNE=$4 CUR_VER=$5
+        ART=artifacts/knapper-0.11.2-linux-x64.tar.gz
+        SSH_OPTS=(); CT_SSH=fixture-host
+        ssh() {
+            while [ "$1" != "$CT_SSH" ]; do shift; done; shift
+            printf "%s\n" "$*" >> "$SSHLOG"; bash -c "$*"
+        }
+        retention_step' "$SCRIPT" "$DFIX" "$@" 2>&1
+}
+dirs_fixture() { # with_legacy(0|1) release-dir...
+    rm -rf "$DFIX"; mkdir -p "$DFIX/releases"
+    _legacy=$1; shift
+    for v in "$@"; do mkdir -p "$DFIX/releases/$v/mcp"; : > "$DFIX/releases/$v/mcp/Knapper.Mcp"; done
+    for v in 0.11.1 0.11.2; do : > "$DFIX/knapper-$v-linux-x64.tar.gz"; done
+    if [ "$_legacy" = 1 ]; then mkdir -p "$DFIX/cli" "$DFIX/mcp" "$DFIX/ops"; : > "$DFIX/mcp/Knapper.Mcp"; : > "$DFIX/._cli"; fi
+}
+have() { ls -A "$DFIX" "$DFIX/releases" 2>/dev/null | tr '\n' ' '; }
+
+# Old release directories go with the prune; the keep pair's stay; a stray
+# name is left alone and never reaches rm.
+dirs_fixture 0 0.10.0 0.11.1 0.11.2 0.11.0.partial
+out=$(echo yes | dirs_run 1 0 0 0.11.1)
+[ ! -e "$DFIX/releases/0.10.0" ] || fail "an old release directory survived a verified prune: $out"
+[ -d "$DFIX/releases/0.11.1" ] && [ -d "$DFIX/releases/0.11.2" ] || fail "a KEEP release directory was deleted: $(have)"
+[ -d "$DFIX/releases/0.11.0.partial" ] || fail "a non-version directory was deleted: $(have)"
+grep -q 'partial' "$SSHLOG" && fail "a non-version name reached a remote command: $(cat "$SSHLOG")"
+
+# Refusals delete no directory either.
+for mode in "0 0 0" "1 1 0" "1 0 1"; do
+    dirs_fixture 0 0.10.0 0.11.1 0.11.2
+    # shellcheck disable=SC2086
+    out=$(dirs_run $mode 0.11.1 </dev/null)
+    [ -d "$DFIX/releases/0.10.0" ] || fail "flags [$mode]: a release directory was deleted without a verified, real, pruning run"
+    case "$out" in *"DROP  releases/0.10.0/"*) ;; *) fail "flags [$mode]: the plan must still list the directory: $out" ;; esac
+    grep -q 'rm ' "$SSHLOG" && fail "flags [$mode]: a deletion was sent to the host"
+done
+
+# THE MIGRATION RUN: the previous build (0.11.1) has no release directory —
+# it is the in-place tree, and that tree is the only rollback there is.
+dirs_fixture 1 0.11.2
+out=$(echo yes | dirs_run 1 0 0 0.11.1)
+[ -f "$DFIX/mcp/Knapper.Mcp" ] && [ -d "$DFIX/cli" ] && [ -d "$DFIX/ops" ] \
+    || fail "the in-place tree was deleted on the run that migrates away from it — it was the rollback target: $(have)"
+case "$out" in *"in-place tree"*) fail "the migration run offered to drop the in-place tree: $out" ;; esac
+# THE RUN AFTER: the rollback target is a release directory now, no unit runs
+# from the in-place tree, and it goes.
+dirs_fixture 1 0.11.1 0.11.2
+out=$(echo yes | dirs_run 1 0 0 0.11.1)
+[ ! -e "$DFIX/mcp" ] && [ ! -e "$DFIX/cli" ] && [ ! -e "$DFIX/ops" ] && [ ! -e "$DFIX/._cli" ] \
+    || fail "the in-place tree survived once the rollback target was a release directory: $(have)"
+[ -d "$DFIX/releases/0.11.1" ] && [ -d "$DFIX/releases/0.11.2" ] || fail "dropping the in-place tree took a release directory with it: $(have)"
+[ -f "$DFIX/knapper-0.11.1-linux-x64.tar.gz" ] || fail "dropping the in-place tree took the rollback tarball with it"
+# ...but not unverified.
+dirs_fixture 1 0.11.1 0.11.2
+out=$(dirs_run 0 0 0 0.11.1 </dev/null)
+[ -f "$DFIX/mcp/Knapper.Mcp" ] || fail "the in-place tree was deleted without verify having passed"
+
+# ── the release is unpacked beside the running one, never over it ───────────
+grep -q -- '-C \$INSTALL_DIR"' "$SCRIPT" && fail "deploy.sh still unpacks into the install directory itself (over the running release)"
+grep -q -- '--no-same-owner' "$SCRIPT" || fail "deploy.sh unpacks with the build machine's uid as owner"
+grep -q '\.partial' "$SCRIPT" || fail "deploy.sh unpacks straight into releases/<version> — a failed unpack would leave a half release under the final name"
+
 # ── ssh never eats the gate answers ─────────────────────────────────────────
 out=$(lib 'SSH_OPTS=(); CT_SSH=h; MONITOR_SSH=m; ssh() { printf "%s " "$@"; }; echo "ct:$(ct true)"; echo "mon:$(mon true)"; echo "stdin:$(ct_stdin bash -s </dev/null)"')
 case "$out" in *"ct:-n "*) ;; *) fail "ct must pass ssh -n (it would read the gate answers): $out" ;; esac

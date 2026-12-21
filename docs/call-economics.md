@@ -36,7 +36,7 @@ can.
 ## Measuring
 
 ```sh
-pct exec 106 -- sh /opt/knapper/ops/call-economics.sh [DAYS] [--all-clients]
+pct exec 106 -- sh /opt/knapper/current/ops/call-economics.sh [DAYS] [--all-clients]
                                                              [--daily] [--audit PATH]
 ```
 

@@ -50,8 +50,14 @@
 #       printed once the tarball for it is proven present on the host. It also
 #       REPORTS the tunnel's cloudflared against the host's apt candidate —
 #       upgraded by hand, so nothing else would ever say it is behind.
-#   §5  the extract is the point of no return; there is no snapshot step.
-#       Rollback is the retained tarball, or rolling forward from a git tag.
+#   §5  the release is unpacked BESIDE the running one, into
+#       <install>/releases/<version>/. Nothing running is touched, so this is
+#       not the point of no return — §7 is.
+#   §7  activation: <install>/current moves to the new release (one atomic
+#       rename, ops/activate-release.sh) and the service restarts. Rollback is
+#       the same script with --previous and another restart; no snapshot is
+#       taken. Refused unless the LOADED unit runs from <install>/current/ —
+#       a unit still on the old in-place path would restart into the old build.
 #   §6  the unit diff is DERIVED from the artifact's ops/systemd/, never from a
 #       written list (an enumerated list has been wrong before, silently).
 #       Site values live in the drop-in knapper.service.d/site.conf, so every
@@ -113,7 +119,8 @@ load_config() {
   # Set to empty to skip the §2 tunnel report (tunnel not on the service host).
   TUNNEL_UNIT="${KNAPPER_TUNNEL_UNIT-cloudflared.service}"
   read -r -a SSH_OPTS <<< "${KNAPPER_SSH_OPTS:-}"
-  CLI="$INSTALL_DIR/cli/knapper"
+  # What the units run, and so what doctor and verify (after §7) must be.
+  CLI="$INSTALL_DIR/current/cli/knapper"
 
   local problems=()
   [ -n "$CT_SSH" ] || problems+=("KNAPPER_CT_SSH is unset (ssh destination of the host running knapper.service)")
@@ -291,6 +298,32 @@ retention_drops() {
   done
 }
 
+# Which release directories go. Args: KEEP_A KEEP_B NAME... (the entries of
+# <install>/releases/). Prints one droppable version per line. A name that is
+# not a version is never printed — it is not this script's to delete, and it
+# is interpolated into an `rm -rf`.
+release_dir_drops() {
+  local keep_a="$1" keep_b="$2" n; shift 2
+  [ "$keep_a" = "$keep_b" ] && return 0
+  for n in "$@"; do
+    [ "$n" = "$keep_a" ] && continue
+    [ "$n" = "$keep_b" ] && continue
+    [[ "$n" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\+g[0-9a-f]{7,40})?$ ]] || continue
+    printf '%s\n' "$n"
+  done
+}
+
+# The remote command that deletes release directories. Args: RELEASES_DIR
+# VERSION... — every path is RELEASES_DIR/<validated version>, nothing else.
+prune_dirs_command() {
+  local dir="$1" v; shift
+  printf 'rm -rf --'
+  for v in "$@"; do
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\+g[0-9a-f]{7,40})?$ ]] || { echo "internal: '$v' is not a version" >&2; return 1; }
+    printf ' %s/%s' "$dir" "$v"
+  done
+}
+
 # The remote command that deletes the DROP list. A function so the exact
 # string is testable: when the list lost the leading space the old inline
 # `rm -f --$TGZ_DROP` relied on, it became `rm -f --/opt/…`, which rm rejects
@@ -339,37 +372,55 @@ mon()      { ssh -n -o BatchMode=yes "${SSH_OPTS[@]+"${SSH_OPTS[@]}"}" "$MONITOR
 # plan prints even under --dry-run. Reads ART, CUR_VER, INSTALL_DIR,
 # VERIFY_OK, DRY_RUN and NO_PRUNE.
 retention_step() {
-  local keep_a keep_b tgz_all tgz_drop action f
-  say "11b. Retention — tarballs in $INSTALL_DIR (keep: running + rollback target)"
+  local keep_a keep_b tgz_all tgz_drop action f new_ver dirs_all dir_drop legacy="" v
+  say "11b. Retention — tarballs and release directories in $INSTALL_DIR (keep: running + rollback target)"
   keep_a="$(basename "$ART")"
   keep_b="knapper-$CUR_VER-linux-x64.tar.gz"
+  new_ver="${keep_a#knapper-}"; new_ver="${new_ver%-linux-x64.tar.gz}"
   tgz_all="$(ct "ls -1 $INSTALL_DIR/*.tar.gz 2>/dev/null || true")"
   # shellcheck disable=SC2086
   tgz_drop="$(retention_drops "$keep_a" "$keep_b" $tgz_all | tr '\n' ' ')"
+  # The directories follow the same keep pair, by version.
+  dirs_all="$(ct "ls -1 $INSTALL_DIR/releases 2>/dev/null || true")"
+  # shellcheck disable=SC2086
+  dir_drop="$(release_dir_drops "$new_ver" "$CUR_VER" $dirs_all | tr '\n' ' ')"
+  # The pre-0.19 in-place tree. It IS the rollback target on the run that
+  # migrates away from it (the previous build has no release directory), so it
+  # goes only once the rollback target is a release directory of its own.
+  if [ "$keep_a" != "$keep_b" ] && printf '%s\n' "$dirs_all" | grep -qxF "$CUR_VER" \
+     && ct "test -d $INSTALL_DIR/mcp && test ! -L $INSTALL_DIR/mcp"; then
+    legacy="$INSTALL_DIR/cli $INSTALL_DIR/mcp $INSTALL_DIR/ops $INSTALL_DIR/._. $INSTALL_DIR/._cli $INSTALL_DIR/._mcp $INSTALL_DIR/._ops"
+  fi
   echo "   KEEP  $keep_a   (running, verified this run)"
   if [ "$keep_a" = "$keep_b" ]; then
-    warn "re-deploy of the running version: the previous build's tarball cannot be identified here — nothing is pruned"
+    warn "re-deploy of the running version: the previous build cannot be identified here — nothing is pruned"
   elif printf '%s\n' "$tgz_all" | grep -q "/$keep_b\$"; then
     echo "   KEEP  $keep_b   (rollback target)"
   else
     warn "rollback tarball $keep_b is NOT on the host — keeping only the running build"
   fi
   # shellcheck disable=SC2086
-  action="$(retention_action "$VERIFY_OK" "$DRY_RUN" "$NO_PRUNE" "$keep_a" "$keep_b" $tgz_drop)"
+  action="$(retention_action "$VERIFY_OK" "$DRY_RUN" "$NO_PRUNE" "$keep_a" "$keep_b" $tgz_drop $dir_drop $legacy)"
   if [ "$action" != same-version ]; then
     for f in $tgz_drop; do echo "   DROP  ${f##*/}"; done
+    for v in $dir_drop; do echo "   DROP  releases/$v/"; done
+    [ -z "$legacy" ] || echo "   DROP  the in-place tree from before the releases/ layout ($INSTALL_DIR/{cli,mcp,ops}) — no unit runs from it"
   fi
   case "$action" in
-    same-version) : ;;  # said above: the previous build's tarball is unknown here
+    same-version) : ;;  # said above: the previous build is unknown here
     nothing)      ok "already exactly the keep set — nothing to prune" ;;
     dry-run)      warn "dry-run: plan only, nothing deleted" ;;
-    unverified)   warn "verify did not pass in this run — REFUSING to prune tarballs" ;;
+    unverified)   warn "verify did not pass in this run — REFUSING to prune" ;;
     no-prune)     warn "--no-prune: nothing deleted — you now owe a manual prune" ;;
     prune)
-      gate "Delete the DROP tarballs above? The KEEP lines stay."
+      gate "Delete the DROP entries above? The KEEP lines stay."
       # shellcheck disable=SC2086
-      ct "$(prune_command $tgz_drop)"
-      ct "ls -1t $INSTALL_DIR/*.tar.gz" | sed 's/^/   now: /'
+      [ -z "${tgz_drop// /}" ] || ct "$(prune_command $tgz_drop)"
+      # shellcheck disable=SC2086
+      [ -z "${dir_drop// /}" ] || ct "$(prune_dirs_command "$INSTALL_DIR/releases" $dir_drop)"
+      # shellcheck disable=SC2086
+      [ -z "$legacy" ] || ct "rm -rf -- $legacy"
+      ct "ls -1t $INSTALL_DIR/*.tar.gz; ls -1 $INSTALL_DIR/releases 2>/dev/null || true" | sed 's/^/   now: /'
       ct "df -h $INSTALL_DIR | tail -1" | sed 's/^/   disk: /'
       ;;
     *) die "internal: unknown retention action '$action' — nothing deleted" ;;
@@ -520,13 +571,29 @@ ok "verify credentials present, mode 600"
 ct "ls -1 $INSTALL_DIR/*.tar.gz 2>/dev/null || true" | sed 's/^/   retained: /'
 ct "df -h $INSTALL_DIR | tail -1" | sed 's/^/   disk: /'
 
-ROLLBACK_TGZ="$INSTALL_DIR/knapper-$CUR_VER-linux-x64.tar.gz"
-if ct "test -f '$ROLLBACK_TGZ'"; then
-  ok "rollback artifact present: $(basename "$ROLLBACK_TGZ")"
-else
-  ROLLBACK_TGZ="(none retained — THERE IS NO ROLLBACK POINT)"
-  warn "NO retained tarball for the running build: this run has NO rollback point. Roll forward from a git tag."
-fi
+# What is running, and from where. The rollback target is whatever the service
+# runs NOW, so it is named only once it is proven to be on the host in a form
+# that can be switched back to.
+LAYOUT="$(ct "if [ -L $INSTALL_DIR/current ]; then readlink $INSTALL_DIR/current; elif [ -x $INSTALL_DIR/mcp/Knapper.Mcp ]; then echo in-place; else echo none; fi")"
+case "$LAYOUT" in
+  "releases/$CUR_VER")
+    ct "test -x $INSTALL_DIR/releases/$CUR_VER/mcp/Knapper.Mcp" \
+      || die "current -> $LAYOUT, but that directory has no runnable server — the rollback target is broken; resolve before upgrading"
+    ROLLBACK="sh $INSTALL_DIR/current/ops/activate-release.sh --previous && systemctl restart knapper.service   (back to releases/$CUR_VER)"
+    ok "layout: releases/ + current; running from releases/$CUR_VER — that directory is the rollback target"
+    ;;
+  releases/*)
+    die "current -> $LAYOUT, but /health reports $CUR_VER: the service was not restarted after a switch, or current was moved by hand. Resolve before upgrading — the rollback target is ambiguous"
+    ;;
+  in-place)
+    ROLLBACK="restore the units you back up at §6, systemctl daemon-reload && systemctl restart knapper.service   (the in-place tree $INSTALL_DIR/{cli,mcp,ops} is not touched by this run)"
+    warn "layout: IN-PLACE (before 0.19.0). This run moves the deployment to releases/ + current (runbook §10.6)."
+    warn "the in-place tree stays where it is and is the rollback target — together with the unit files, which §6 will have you replace: BACK THEM UP there."
+    ;;
+  *)
+    die "cannot tell what is installed at $INSTALL_DIR (no current link, no in-place server binary): '$LAYOUT'"
+    ;;
+esac
 
 if [ -n "$TUNNEL_UNIT" ]; then
   tunnel_report "$(ct "$(tunnel_probe_command "$TUNNEL_UNIT")" || true)" "$TUNNEL_UNIT"
@@ -593,7 +660,7 @@ tar -tzf "$ART" | awk -F/ '{print $2}' | sort -u | head -20 | sed 's/^/   /'
 say "4. Ship the artifact"
 gate "Copy the artifact to the service host?"
 if [ "$DRY_RUN" -eq 0 ]; then
-  # Into INSTALL_DIR, not /tmp: the rollback reads $INSTALL_DIR/*.tar.gz and /tmp clears on boot.
+  # Into INSTALL_DIR, not /tmp: a release directory can be rebuilt from its retained tarball, and /tmp is RAM-backed and clears on boot.
   scp -o BatchMode=yes "${SSH_OPTS[@]+"${SSH_OPTS[@]}"}" "$ART" "$CT_SSH:$INSTALL_DIR/"
   REMOTE_SHA="$(ct "sha256sum $INSTALL_DIR/$(basename "$ART")" | awk '{print $1}')"
   [ "$REMOTE_SHA" = "$LOCAL_SHA" ] || die "sha mismatch after scp: $LOCAL_SHA != $REMOTE_SHA"
@@ -603,20 +670,42 @@ else
 fi
 
 # ───────────────────────── 5. extract ─────────────────────────
-say "5. Extract into $INSTALL_DIR"
-# The tarball's top level is ./cli ./mcp ./ops — no wrapping directory, so no
-# --strip-components. Unpacking does NOT touch /etc.
-gate_strict "POINT OF NO RETURN. Extract $NEW_VER over $INSTALL_DIR? Rollback = $ROLLBACK_TGZ — there is no snapshot"
+REL="$INSTALL_DIR/releases/$NEW_VER"
+say "5. Unpack beside the running release: $REL"
+# NEW_VER names a directory and is interpolated into rm -rf on the host.
+[[ "$NEW_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+g[0-9a-f]{7,40}$ ]] \
+  || die "artifact version '$NEW_VER' is not MAJOR.MINOR.PATCH+g<ref> — refusing to build a path from it"
+# The tarball's top level is ./cli ./mcp ./ops — no wrapping directory. It is
+# unpacked into <version>.partial and renamed, so releases/<version> either
+# does not exist or is complete. --no-same-owner: the archive records the
+# BUILD machine's uid, which on the host is nobody or, one day, somebody.
+# Nothing here touches the running release or /etc.
+gate "Unpack $NEW_VER into $REL? Nothing running is touched."
 if [ "$DRY_RUN" -eq 0 ]; then
-  # --warning=no-unknown-keyword silences the LIBARCHIVE.xattr.com.apple.*
-  # noise macOS bsdtar bakes in — hundreds of harmless lines burying real output.
-  ct "tar --warning=no-unknown-keyword -xzf $INSTALL_DIR/$(basename "$ART") -C $INSTALL_DIR"
-  ok "extracted"
+  STAGED="$(ct "set -e
+    if [ \"\$(readlink $INSTALL_DIR/current 2>/dev/null)\" = releases/$NEW_VER ]; then echo ACTIVE; exit 0; fi
+    mkdir -p $INSTALL_DIR/releases
+    rm -rf -- $REL.partial $REL
+    mkdir $REL.partial
+    tar --warning=no-unknown-keyword --no-same-owner -xzf $INSTALL_DIR/$(basename "$ART") -C $REL.partial
+    mv $REL.partial $REL
+    echo STAGED")"
+  case "$STAGED" in
+    *ACTIVE*) warn "$NEW_VER is already the ACTIVE release — not unpacked again (a running release's files are never rewritten)" ;;
+    *STAGED*) ok "unpacked into $REL" ;;
+    *) die "unpack did not complete: $STAGED" ;;
+  esac
+  UNITS_FROM="$REL"
+else
+  # Nothing was unpacked, so the diff below compares against what is installed
+  # NOW — it shows the shape of the report, not this release's changes.
+  UNITS_FROM="$INSTALL_DIR/current"; [ "$LAYOUT" = in-place ] && UNITS_FROM="$INSTALL_DIR"
+  warn "dry-run: nothing unpacked — §6 compares /etc with the release ALREADY installed, not with $NEW_VER"
 fi
 
 # ──────────────────── 6. unit diff — HUMAN ────────────────────
-say "6. Unit diff — derived from $INSTALL_DIR/ops/systemd/, not from a written list"
-ct "for f in $INSTALL_DIR/ops/systemd/*; do
+say "6. Unit diff — derived from $UNITS_FROM/ops/systemd/, not from a written list"
+ct "for f in $UNITS_FROM/ops/systemd/*; do
       [ -f \$f ] || continue
       b=\$(basename \$f); b=\${b%.example}
       if [ -f /etc/systemd/system/\$b ]; then
@@ -643,6 +732,7 @@ if ct "test -f $SITE_DROPIN"; then
       shipped file AS IT IS. Do not edit a unit — a value this deployment sets
       for itself goes in the drop-in, which no release touches.
 NOTE
+  echo "      Shipped units for this release: $UNITS_FROM/ops/systemd/"
 else
   HAS_DROPIN=0
   warn "no site drop-in: this deployment's values are still edited INTO knapper.service"
@@ -697,8 +787,18 @@ EDIT
 fi
 
 # ─────────────────── 7. reload, restart, wait ─────────────────
-say "7. daemon-reload and restart"
+say "7. Activate $NEW_VER and restart"
 if [ "$DRY_RUN" -eq 0 ]; then
+  # MEASURED, like §6b: the loaded unit must run from current/. A unit still
+  # naming the in-place path restarts into the OLD build, with current already
+  # moved — and only verify's version line would say so, after the fact.
+  UNIT_EXEC="$(ct "systemctl daemon-reload; systemctl show knapper.service -p ExecStart --value")"
+  case "$UNIT_EXEC" in
+    *"path=$INSTALL_DIR/current/mcp/Knapper.Mcp "*) ok "knapper.service runs from $INSTALL_DIR/current/" ;;
+    *) die "the loaded knapper.service does not run $INSTALL_DIR/current/mcp/Knapper.Mcp. Install this release's units from $REL/ops/systemd/ (back the installed ones up outside /etc/systemd/system first), then re-run — nothing has been switched." ;;
+  esac
+  gate_strict "ACTIVATE. Point $INSTALL_DIR/current at $NEW_VER and restart knapper.service? Rollback = $ROLLBACK"
+  ct "sh $REL/ops/activate-release.sh $NEW_VER"
   ct "systemctl daemon-reload && systemctl restart knapper.service"
   ok "restarted"
   # verify right after a restart races ASP.NET startup: poll readiness instead.
@@ -706,7 +806,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
   for i in $(seq 1 30); do
     if ct "curl -sf -o /dev/null 127.0.0.1:3535/health"; then printf ' up\n'; break; fi
     printf '.'; sleep 2
-    [ "$i" -eq 30 ] && die "service did not become ready in 60s"
+    [ "$i" -eq 30 ] && die "service did not become ready in 60s. Rollback: $ROLLBACK"
   done
 fi
 
@@ -750,7 +850,8 @@ if [ "$DRY_RUN" -eq 0 ]; then
            versions it names before touching anything.
          · connection refused right after a restart → startup race; re-run.
        Only if the MCP surface itself is broken is the release the suspect.
-       Rollback: $ROLLBACK_TGZ  (no snapshot is taken)"
+       Rollback: $ROLLBACK
+       (no snapshot is taken)"
   # Load-bearing: this is what catches a check that silently stopped running.
   # Update it whenever a release adds or removes a verify check.
   warn "expect 17 ok and NO skips. A lower count means a check is silently missing — do not accept 'all checks passed' alone."
@@ -760,12 +861,12 @@ fi
 # ────────────────── 10. installed-file reconcile ──────────────
 say "10. check-installed.sh"
 if [ "$DRY_RUN" -eq 0 ]; then
-  ct "$INSTALL_DIR/ops/check-installed.sh; echo \"exit=\$?\"" || true
+  ct "sh $INSTALL_DIR/current/ops/check-installed.sh; echo \"exit=\$?\"" || true
   if [ "$HAS_DROPIN" -eq 1 ]; then
     warn "expect exit=0. Anything else is a unit that does not match the release, or something in /etc the release does not account for."
     # Read-only: the unit is as shipped, the drop-in holds environment only,
     # and unit + drop-in are what the service just started with.
-    ct "sh $INSTALL_DIR/ops/site-conf.sh check" \
+    ct "sh $INSTALL_DIR/current/ops/site-conf.sh check" \
       || warn "site-conf.sh check did NOT pass — read it above before closing out"
   else
     warn "exit=1 from the knapper.service site-config diff is expected until the site values move to the drop-in (runbook §10.5). ZERO orphans is the thing to confirm."
@@ -797,7 +898,8 @@ cat <<EOF
  upgraded      $CUR_VER  →  $NEW_VER
  artifact      $(basename "$ART")
  sha256        $LOCAL_SHA
- rollback      $ROLLBACK_TGZ  (existence checked; round trip untested until rehearsed)
+ rollback      $ROLLBACK
+               (target's presence checked; the round trip is untested until rehearsed)
  log           $LOG
 
  Record: which units differed and what you did with each; the doctor and

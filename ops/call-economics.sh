@@ -1,7 +1,7 @@
 #!/bin/sh
 # How many ROUND TRIPS is the client spending to do its vault work?
 #
-#   pct exec 106 -- sh /opt/knapper/ops/call-economics.sh [DAYS] [--all-clients]
+#   pct exec 106 -- sh /opt/knapper/current/ops/call-economics.sh [DAYS] [--all-clients]
 #                                                          [--show-identities]
 #                                                          [--daily] [--audit PATH]
 #
