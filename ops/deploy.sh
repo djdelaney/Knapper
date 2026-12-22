@@ -805,7 +805,18 @@ if [ "$DRY_RUN" -eq 0 ]; then
     *) die "the loaded knapper.service does not run $INSTALL_DIR/current/mcp/Knapper.Mcp. Install this release's units from $REL/ops/systemd/ (back the installed ones up outside /etc/systemd/system first), then re-run — nothing has been switched." ;;
   esac
   gate_strict "ACTIVATE. Point $INSTALL_DIR/current at $NEW_VER and restart knapper.service? Rollback = $ROLLBACK"
-  ct "sh $REL/ops/activate-release.sh $NEW_VER"
+  # This run has been at its gates for minutes, and the host has an unattended
+  # updater (ops/knapper-update.sh). Two things keep the two from overwriting
+  # each other: an updater that is mid-install is waited out, and the switch
+  # itself is refused if current is no longer the release this run started
+  # from — activate-release.sh checks that under its own lock.
+  ct "test ! -e /var/lib/knapper-update/applying" \
+    || die "an unattended update is mid-install on this host (/var/lib/knapper-update/applying exists). Let it finish, look at what it did (journalctl -u knapper-update.service), and re-run — nothing has been switched."
+  case "$LAYOUT" in
+    "releases/$CUR_VER") ct "sh $REL/ops/activate-release.sh --expect-current $CUR_VER $NEW_VER" \
+        || die "the switch was refused: $INSTALL_DIR/current is no longer releases/$CUR_VER, the release this run started from. Something else (the unattended updater?) switched this host. Nothing was restarted by this run; re-run from the top." ;;
+    *) ct "sh $REL/ops/activate-release.sh $NEW_VER" ;;
+  esac
   ct "systemctl daemon-reload && systemctl restart knapper.service"
   ok "restarted"
   # verify right after a restart races ASP.NET startup: poll readiness instead.

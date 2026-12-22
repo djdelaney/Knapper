@@ -26,10 +26,11 @@ UPDATE_MODE=report
 #UPDATE_VERIFY_URL=https://mcp.example.com/
 #UPDATE_VERIFY_ENV=/root/.knapper-verify.env
 
-# Apply mode only. yes (default): once the host is proven healthy on its
-# release, remove release directories and tarballs OLDER than it, keeping the
-# one `previous` points at — the running release and its rollback stay. no:
-# never delete; each applied patch then leaves ~300 MB for a person to prune.
+# Apply mode only. yes (default): at the end of an install the run verified,
+# remove release directories and tarballs OLDER than the new release, keeping
+# the one it replaced — the running release and its rollback stay. Nothing is
+# removed unless `previous` names exactly that replaced release. no: never
+# delete; each applied patch then leaves ~300 MB for a person to prune.
 #UPDATE_PRUNE=yes
 
 # Defaults shown.

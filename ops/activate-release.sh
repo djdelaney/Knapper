@@ -6,6 +6,12 @@
 #   sh /opt/knapper/current/ops/activate-release.sh --previous
 #   sh /opt/knapper/current/ops/activate-release.sh --show
 #
+#   --expect-current <version>   switch only if <base>/current names exactly
+#       that release right now. A caller that decided to switch while looking
+#       at one release (ops/deploy.sh at its first gate, the unattended
+#       updater at the top of its run) passes the release it was looking at,
+#       so two of them cannot overwrite each other: the second one is refused.
+#
 # Layout (runbook §10):
 #   <base>/releases/<version>/{cli,mcp,ops}   one directory per release, never
 #                                             written to after it is unpacked
@@ -31,7 +37,10 @@
 #
 # Exit status:
 #   0  switched (or already active), or --show printed
-#   1  refused: the release is missing or incomplete, or there is no previous
+#   1  refused: the release is missing or incomplete, there is no previous,
+#      current is not the release --expect-current names, or the rollback
+#      could not be recorded (current is then put back: a switch that cannot
+#      be undone by `--previous` is not left in place)
 #   2  usage
 set -u
 
@@ -42,15 +51,17 @@ set -u
 BASE=$(cd -P "$(dirname "$0")" 2>/dev/null && cd ../../.. && pwd -P)
 MODE=
 VERSION=
+EXPECT=
 
 usage() {
-    echo "usage: activate-release.sh [--base DIR] <version> | --previous | --show" >&2
+    echo "usage: activate-release.sh [--base DIR] [--expect-current VERSION] <version> | --previous | --show" >&2
     exit 2
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --base) BASE="${2:-}"; [ -n "$BASE" ] || usage; shift 2 ;;
+        --expect-current) EXPECT="${2:-}"; [ -n "$EXPECT" ] || usage; shift 2 ;;
         --previous) [ -z "$MODE" ] || usage; MODE=previous; shift ;;
         --show) [ -z "$MODE" ] || usage; MODE=show; shift ;;
         -h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
@@ -110,6 +121,17 @@ set_link() {
     return 1
 }
 
+# One switch at a time. The lock is on the releases/ directory itself, so no
+# file is created; where flock(1) does not exist (macOS) the switch is still
+# atomic and --expect-current still holds, only not against a second caller
+# in the same instant.
+if [ "$MODE" != show ] && command -v flock >/dev/null 2>&1; then
+    exec 9<"$BASE/releases" && flock -w 30 9 || {
+        echo "activate-release: another switch holds $BASE/releases — nothing changed" >&2
+        exit 1
+    }
+fi
+
 CUR=$(target_of "$BASE/current")
 PREV=$(target_of "$BASE/previous")
 
@@ -145,6 +167,11 @@ if [ -e "$BASE/current" ] || [ -L "$BASE/current" ]; then
     fi
 fi
 
+if [ -n "$EXPECT" ] && [ "$CUR" != "$EXPECT" ]; then
+    echo "activate-release: refusing — $BASE/current is ${CUR:-not set}, not $EXPECT as the caller expected. Something else switched this host; look before switching again." >&2
+    exit 1
+fi
+
 if [ "$CUR" = "$VERSION" ]; then
     echo "activate-release: $VERSION is already current (previous: ${PREV:-none})"
     exit 0
@@ -156,9 +183,18 @@ set_link "$BASE/current" "releases/$VERSION" || {
 }
 # Recorded AFTER the switch succeeded, so `previous` never names a release the
 # host did not actually just leave. On the first activation there is none.
+# A switch whose rollback is not recorded is undone: `previous` would go on
+# naming an older release, and everything that trusts it (--previous, a
+# retention pass) would act on the wrong one.
 if [ -n "$CUR" ]; then
-    set_link "$BASE/previous" "releases/$CUR" \
-        || echo "activate-release: switched, but could not record $CUR as previous — roll back by naming it" >&2
+    if ! set_link "$BASE/previous" "releases/$CUR"; then
+        if set_link "$BASE/current" "releases/$CUR"; then
+            echo "activate-release: could not record $CUR as previous — current was put back on $CUR, nothing changed" >&2
+        else
+            echo "activate-release: could not record $CUR as previous AND could not put current back: current is $VERSION, previous is ${PREV:-not set}. Fix both links by hand before any restart." >&2
+        fi
+        exit 1
+    fi
 fi
 
 echo "activate-release: current -> $VERSION${CUR:+   (was $CUR; \`--previous\` switches back)}"
