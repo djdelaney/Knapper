@@ -7,8 +7,8 @@
 # be tested by listing the forbidden values (the list would publish them), so
 # it is tested by SHAPE: no private or routable IPv4, no hostname outside the
 # reserved example domains. Second, the checks that decide whether a restart
-# may proceed — the ones whose failure is silent — behave as documented. The
-# run itself needs a real host and is exercised by deploying.
+# may proceed — the ones whose failure is silent — behave as documented, alone
+# and in whole runs against a fixture host.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -429,6 +429,294 @@ case "$out" in *"could not read"*) ;; *) fail "an unreadable version is not repo
 # Report only: no verdict may stop the run (set -e is on inside lib).
 out=$(tunnel "")
 case "$out" in *rc=0*) ;; *) fail "tunnel_report must never fail the run: $out" ;; esac
+
+# ── §6 classification: "update" needs PROOF the installed copy is untouched ──
+# Every state, from real files. The dangerous mistake is calling an edited
+# unit "update": it would be replaced, site values and all.
+CL="$TMPROOT/classify"; mkdir -p "$CL/new/ops/systemd" "$CL/new/ops/logrotate" "$CL/old/ops/systemd" "$CL/old/ops/logrotate" "$CL/etc" "$CL/lr"
+put() { printf '%s\n' "$2" > "$CL/$1"; }
+put new/ops/systemd/same.service a;   put old/ops/systemd/same.service a;   put etc/same.service a
+put new/ops/systemd/upd.service b;    put old/ops/systemd/upd.service a;    put etc/upd.service a
+put new/ops/systemd/edit.service b;   put old/ops/systemd/edit.service a;   put etc/edit.service mine
+put new/ops/systemd/edit2.service a;  put old/ops/systemd/edit2.service a;  put etc/edit2.service mine
+put new/ops/systemd/ahead.service b;  put old/ops/systemd/ahead.service a;  put etc/ahead.service b
+put new/ops/systemd/fresh.timer a
+put new/ops/systemd/clash.timer a;    put etc/clash.timer mine
+put new/ops/systemd/gone.timer a;     put old/ops/systemd/gone.timer a
+put new/ops/systemd/masked.service b; put old/ops/systemd/masked.service a; ln -s /dev/null "$CL/etc/masked.service"
+put new/ops/systemd/link.service b;   put old/ops/systemd/link.service a;   put elsewhere a; ln -s "$CL/elsewhere" "$CL/etc/link.service"
+put new/ops/systemd/tpl.service.example a
+put new/ops/systemd/used.service.example b; put old/ops/systemd/used.service.example a; put etc/used.service a
+put new/ops/logrotate/rot b; put old/ops/logrotate/rot a; put lr/rot a
+plan=$(sh -c "$(lib "SYSTEMD_DIR=$CL/etc LOGROTATE_DIR=$CL/lr; unit_plan_command $CL/new $CL/old")")
+for want in "identical systemd same.service" "update systemd upd.service" "edited systemd edit.service" \
+    "edited systemd edit2.service" "identical systemd ahead.service" "new systemd fresh.timer" \
+    "edited systemd clash.timer" "absent systemd gone.timer" "edited systemd masked.service" \
+    "edited systemd link.service" "template systemd tpl.service.example" \
+    "update systemd used.service.example" "update logrotate rot"; do
+    printf '%s\n' "$plan" | grep -qxF "$want" || fail "§6 plan lacks [$want]: $plan"
+done
+out=$(lib 'units_in_state update <<< "update systemd x;reboot"; echo ACCEPTED' || true)
+case "$out" in *ACCEPTED*) fail "a unit name with shell syntax was accepted: $out" ;; esac
+
+# ── the install and restore commands, run for real ──────────────────────────
+# A backup that cannot be written must stop the command before anything is
+# replaced. `set -e` did not do that: it ignores a failure that is not at the
+# end of an && list, and the run went on to replace the unit and say INSTALLED.
+gen() { # function and its arguments → the remote command it prints
+    KNAPPER_DEPLOY_LIB=1 bash -c 'set -euo pipefail; DRY_RUN=0; . "$0"; SYSTEMD_DIR=$1; LOGROTATE_DIR=$2; shift 2; "$@"' \
+        "$SCRIPT" "$IC/etc" "$IC/lr" "$@"
+}
+ic_new() {
+    IC="$TMPROOT/ic"; [ ! -d "$IC" ] || chmod -R u+w "$IC"; rm -rf "$IC"
+    mkdir -p "$IC/etc" "$IC/lr" "$IC/old/ops/systemd" "$IC/new/ops/systemd" "$IC/old/ops/logrotate" "$IC/new/ops/logrotate"
+    for n in a.service b.service; do
+        echo "old $n" > "$IC/old/ops/systemd/$n"; echo "new $n" > "$IC/new/ops/systemd/$n"; cp "$IC/old/ops/systemd/$n" "$IC/etc/$n"
+    done
+    # The restore ends in a daemon-reload: a stub, so that its exit status is the copies'.
+    mkdir -p "$IC/bin"; printf '#!/bin/sh\nexit 0\n' > "$IC/bin/systemctl"; chmod +x "$IC/bin/systemctl"
+}
+ic_install() { OUT=$(gen units_install_command "$IC/new" "$IC/old" "$IC/bak" systemd/a.service systemd/b.service | sh 2>&1); STATUS=$?; }
+ic_restore() { OUT=$(gen units_restore_command "$IC/bak" systemd/a.service systemd/b.service | PATH="$IC/bin:$PATH" sh 2>&1); STATUS=$?; }
+
+ic_new; ic_install
+[ "$STATUS" -eq 0 ] && [ "$(cat "$IC/etc/a.service")" = "new a.service" ] && [ "$(cat "$IC/etc/b.service")" = "new b.service" ] \
+    || fail "install command: the plain case did not install both: $OUT"
+[ "$(cat "$IC/bak/systemd/a.service")" = "old a.service" ] && [ -e "$IC/bak/.complete" ] || fail "install command: no complete backup"
+
+if [ "$(id -u)" -ne 0 ]; then
+    # The backup directory cannot be written: nothing replaced, no .complete.
+    ic_new; mkdir -p "$IC/bak/systemd" "$IC/bak/logrotate"; chmod 555 "$IC/bak/systemd"; ic_install
+    [ "$STATUS" -ne 0 ] || fail "install command: a backup that could not be written exited 0: $OUT"
+    case "$OUT" in *INSTALLED*) fail "install command: said INSTALLED with no backup: $OUT" ;; esac
+    [ "$(cat "$IC/etc/a.service")" = "old a.service" ] && [ "$(cat "$IC/etc/b.service")" = "old b.service" ] \
+        || fail "install command: a unit was REPLACED though its backup failed"
+    [ ! -e "$IC/bak/.complete" ] || fail "install command: a failed backup was marked complete"
+    chmod 755 "$IC/bak/systemd"
+else
+    echo "   SKIP: unwritable-directory cases need a non-root user"
+fi
+
+# The SECOND file cannot be installed (its source is gone): the command fails,
+# says so, leaves no temporary file — and the restore puts the first one back.
+ic_new; rm "$IC/new/ops/systemd/b.service"; ic_install
+[ "$STATUS" -ne 0 ] || fail "install command: a failed install exited 0: $OUT"
+case "$OUT" in *INSTALLED*) fail "install command: said INSTALLED after a failed install: $OUT" ;; esac
+[ -z "$(find "$IC/etc" -name '*.knapper-new')" ] || fail "install command: a failed install left a temporary file in /etc"
+[ "$(cat "$IC/etc/a.service")" = "new a.service" ] || fail "install command: setup — the first file should have been replaced"
+: > "$IC/etc/b.service.knapper-new"; ic_restore
+[ "$STATUS" -eq 0 ] && [ "$(cat "$IC/etc/a.service")" = "old a.service" ] || fail "restore command: the replaced file was not put back: $OUT"
+[ -z "$(find "$IC/etc" -name '*.knapper-new')" ] || fail "restore command: left a temporary file in /etc"
+
+# A file edited between the diff and the YES is not replaced.
+ic_new; echo "edited since" > "$IC/etc/b.service"; ic_install
+[ "$STATUS" -ne 0 ] && [ "$(cat "$IC/etc/a.service")" = "old a.service" ] || fail "install command: installed over a file that changed after the diff: $OUT"
+case "$OUT" in *"changed since the diff was shown"*) ;; *) fail "install command: did not say what changed: $OUT" ;; esac
+
+# A restore whose backup is missing a file fails instead of reporting success.
+ic_new; ic_install; rm "$IC/bak/systemd/a.service"; ic_restore
+[ "$STATUS" -ne 0 ] || fail "restore command: exited 0 with a file missing from the backup: $OUT"
+
+# A unit the running release shipped and the new one does not is REPORTED.
+ic_new; echo gone > "$IC/old/ops/systemd/gone.timer"; cp "$IC/old/ops/systemd/gone.timer" "$IC/etc/"
+echo never > "$IC/old/ops/systemd/never.service"
+plan=$(gen unit_plan_command "$IC/new" "$IC/old" | sh)
+printf '%s\n' "$plan" | grep -qxF "retired systemd gone.timer" || fail "§6 plan: a retired, still-installed unit is not reported: $plan"
+case "$plan" in *never.service*) fail "§6 plan: a retired unit that is NOT installed was reported: $plan" ;; esac
+
+# Static: the switch keeps both guards against the unattended updater, the
+# rollback undoes only this run's switch, and a changed timer is mentioned.
+grep -q 'activate-release.sh --expect-current \$CUR_VER \$NEW_VER' "$SCRIPT" || fail "the switch lost --expect-current"
+grep -q 'test ! -e /var/lib/knapper-update/applying' "$SCRIPT" || fail "the switch no longer waits out an unattended install"
+grep -q 'releases/\$NEW_VER/ops/activate-release.sh --expect-current \$NEW_VER \$CUR_VER' "$SCRIPT" \
+    || fail "the rollback is not guarded by --expect-current, or uses the old release's script (which may not have it)"
+grep -q 'systemd/\*.timer|systemd/\*.timer.example' "$SCRIPT" || fail "a changed timer is not mentioned after the restart"
+
+# ── whole runs of deploy.sh against a fixture host ──────────────────────────
+# ssh runs the remote command locally; curl, systemctl, scp and runuser are
+# stubbed. The answers are fed on stdin, so these also pin HOW MANY questions
+# a run asks. Linux only: the remote half uses GNU xargs and /proc.
+if [ "$(uname)" = Linux ] && command -v shasum >/dev/null 2>&1; then
+E2E="$TMPROOT/e2e"; SB="$TMPROOT/stubs"; mkdir -p "$SB"
+OLDV=1.4.2+g1111111; NEWV=1.5.0+g2222222
+cat > "$SB/ssh" <<'EOF'
+#!/bin/bash
+while [ "$1" != fixture-host ]; do shift; done; shift
+exec bash -c "$*"
+EOF
+cat > "$SB/scp" <<'EOF'
+#!/bin/bash
+src=${*: -2:1}; dst=${*: -1}
+cp "$src" "${dst#*:}"
+EOF
+cat > "$SB/curl" <<'EOF'
+#!/bin/bash
+case "$*" in *3535/health*) ;; *) echo 'public 302'; exit 0 ;; esac
+[ -f "$FIX/running" ] || exit 7
+v=$(cat "$FIX/running")
+[ ! -e "$FIX/dead-on" ] || [ "$v" != "$(cat "$FIX/dead-on")" ] || exit 22
+printf '{"status":"ok","version":"%s","vault":{"conflictFiles":[]},"rg":{"version":"16.0.0"}}' "$v"
+EOF
+cat > "$SB/systemctl" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$FIX/systemctl.log"
+case "$*" in
+    *ExecStart*) echo "{ path=$FIX/opt/current/mcp/Knapper.Mcp ; argv[]=x }" ;;
+    *MainPID*) cat "$FIX/pid" ;;
+    *Environment*) echo "Vault__RootPath=/v" ;;
+    "restart knapper.service")
+        # What the service comes up as, and the unit it came up under.
+        v=$(readlink "$FIX/opt/current"); echo "${v#releases/}" > "$FIX/running"
+        cp "$FIX/etc/knapper.service" "$FIX/unit-at-restart"
+        # dead-later: the build that stops answering after the first restart.
+        if [ -e "$FIX/dead-later" ]; then cp "$FIX/dead-later" "$FIX/dead-on"; fi ;;
+esac
+exit 0
+EOF
+cat > "$SB/runuser" <<'EOF'
+#!/bin/bash
+shift 3; exec "$@"
+EOF
+cat > "$SB/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$SB"/*
+/usr/bin/env -i Vault__RootPath=/v /bin/sleep 600 & HOLDER=$!
+trap 'kill "$HOLDER" 2>/dev/null; rm -rf "$TMPROOT"' EXIT
+
+e2e_tree() { # dir version unit-text
+    mkdir -p "$1/cli" "$1/mcp" "$1/ops/systemd" "$1/ops/logrotate"
+    cat > "$1/cli/knapper" <<EOF
+#!/bin/sh
+case "\$1" in
+    doctor) [ ! -e "$TMPROOT/doctor-bad" ] || { echo "FAIL x"; exit 1; }; echo "ok    one" ;;
+    verify) [ ! -e "$TMPROOT/verify-bad" ] || { echo "1 failed"; exit 1; }; echo "17 ok, 0 failed, 0 skipped" ;;
+esac
+EOF
+    printf '#!/bin/sh\n' > "$1/mcp/Knapper.Mcp"; chmod +x "$1/cli/knapper" "$1/mcp/Knapper.Mcp"
+    cp "$ROOT/ops/activate-release.sh" "$ROOT/ops/check-installed.sh" "$ROOT/ops/site-conf.sh" "$1/ops/"
+    printf '%s\n' "$3" > "$1/ops/systemd/knapper.service"
+    echo rot > "$1/ops/logrotate/knapper-sync-log"
+}
+# e2e_new <unit the new release ships> — a host running OLDV with a drop-in.
+e2e_new() {
+    rm -rf "$E2E" "$TMPROOT/doctor-bad" "$TMPROOT/verify-bad"; FIX="$E2E"; export FIX
+    mkdir -p "$E2E/opt/releases" "$E2E/etc/knapper.service.d" "$E2E/lr" "$E2E/repo/ops" "$E2E/repo/artifacts" "$E2E/logs"
+    e2e_tree "$E2E/opt/releases/$OLDV" "$OLDV" "unit-old"
+    ln -s "releases/$OLDV" "$E2E/opt/current"
+    : > "$E2E/opt/knapper-$OLDV-linux-x64.tar.gz"
+    cp "$E2E/opt/current/ops/systemd/knapper.service" "$E2E/etc/"; cp "$E2E/opt/current/ops/logrotate/knapper-sync-log" "$E2E/lr/"
+    echo '[Service]' > "$E2E/etc/knapper.service.d/site.conf"
+    echo "$OLDV" > "$E2E/running"; echo "$HOLDER" > "$E2E/pid"
+    : > "$E2E/verify.env"; chmod 600 "$E2E/verify.env"
+    e2e_tree "$E2E/cand" "$NEWV" "$1"
+    ( cd "$E2E/cand" && tar -czf "$E2E/repo/artifacts/knapper-$NEWV-linux-x64.tar.gz" . )
+    # The script under test, with only the two /etc paths pointed at the fixture.
+    sed -e "s|^SYSTEMD_DIR=.*|SYSTEMD_DIR=$E2E/etc|" -e "s|^LOGROTATE_DIR=.*|LOGROTATE_DIR=$E2E/lr|" "$SCRIPT" > "$E2E/repo/ops/deploy.sh"
+    : > "$E2E/repo/ops/publish.sh"; echo artifacts > "$E2E/repo/.gitignore"
+    ( cd "$E2E/repo" && git init -q . && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm x )
+    printf 'KNAPPER_CT_SSH=fixture-host\nKNAPPER_PUBLIC_URL=https://mcp.example.com/\nKNAPPER_INSTALL_DIR=%s\nKNAPPER_VERIFY_ENV=%s\nKNAPPER_LOGDIR=%s\nKNAPPER_TUNNEL_UNIT=\nREQUIRED_ENV=()\n' \
+        "$E2E/opt" "$E2E/verify.env" "$E2E/logs" > "$E2E/deploy.env"
+}
+e2e() { # answers (one per line)...
+    OUT=$(printf '%s\n' "$@" | PATH="$SB:$PATH" KNAPPER_DEPLOY_ENV="$E2E/deploy.env" bash "$E2E/repo/ops/deploy.sh" --skip-build 2>&1); STATUS=$?
+}
+asked() { printf '%s\n' "$OUT" | grep -c '^ *type [yYR]'; }
+on() { [ "$(readlink "$E2E/opt/current")" = "releases/$1" ] && [ "$(cat "$E2E/running")" = "$1" ]; }
+unit_is() { [ "$(cat "$E2E/etc/knapper.service")" = "$1" ]; }
+
+# Nothing changed under /etc: commit, activate — and no unit question.
+e2e_new unit-old; e2e yes YES
+[ "$STATUS" -eq 0 ] && on "$NEWV" || fail "e2e plain: exit $STATUS, not on the new release: $OUT"
+[ "$(asked)" = 2 ] || fail "e2e plain: asked $(asked) questions, expected 2 (commit, activate): $OUT"
+[ ! -e "$E2E/opt/etc-backup" ] || fail "e2e plain: made a backup of nothing"
+
+# A changed unit: one more question; installed BEFORE the restart, backed up.
+e2e_new unit-new; e2e yes YES YES
+[ "$STATUS" -eq 0 ] && on "$NEWV" || fail "e2e unit: exit $STATUS: $OUT"
+[ "$(asked)" = 3 ] || fail "e2e unit: asked $(asked) questions, expected 3: $OUT"
+unit_is unit-new && [ "$(cat "$E2E/unit-at-restart")" = unit-new ] || fail "e2e unit: the service was restarted under the old unit"
+[ "$(cat "$E2E"/opt/etc-backup/*/systemd/knapper.service)" = unit-old ] || fail "e2e unit: no backup of the replaced unit"
+[ -z "$(find "$E2E/etc" -name '*.knapper-new')" ] || fail "e2e unit: a temporary file was left in /etc"
+
+# A lower-case yes does not install units, and declining changes nothing.
+e2e_new unit-new; e2e yes yes
+[ "$STATUS" -ne 0 ] && on "$OLDV" && unit_is unit-old || fail "e2e declined units: something changed: $OUT"
+
+# Units installed, then ACTIVATE declined: the old build must not be left
+# under the new units.
+e2e_new unit-new; e2e yes YES no
+[ "$STATUS" -ne 0 ] && on "$OLDV" || fail "e2e declined activate: exit $STATUS: $OUT"
+unit_is unit-old || fail "e2e declined activate: the new unit was left in /etc under the old release"
+! grep -q '^restart' "$E2E/systemctl.log" || fail "e2e declined activate: something was restarted"
+
+# An EDITED unit is never replaced, whatever is answered; it is asked about.
+e2e_new unit-new; echo mine > "$E2E/etc/knapper.service"; e2e yes YES YES
+unit_is mine || fail "e2e edited unit: a hand edit was OVERWRITTEN: $OUT"
+case "$OUT" in *"BY HAND"*) ;; *) fail "e2e edited unit: not reported: $OUT" ;; esac
+
+# Failures after the switch: offered, and performed only on the exact word.
+for bad in doctor verify health; do
+    e2e_new unit-new
+    case "$bad" in health) echo "$NEWV" > "$E2E/dead-on" ;; *) : > "$TMPROOT/$bad-bad" ;; esac
+    e2e yes YES YES ROLLBACK
+    [ "$STATUS" -ne 0 ] || fail "e2e $bad failure: a rolled-back run exited 0"
+    on "$OLDV" && unit_is unit-old && [ "$(cat "$E2E/unit-at-restart")" = unit-old ] \
+        || fail "e2e $bad failure: ROLLBACK did not restore the old release AND its unit: $OUT"
+    case "$OUT" in *"rolled back: $OLDV is running"*) ;; *) fail "e2e $bad failure: no confirmation: $OUT" ;; esac
+    case "$OUT" in *"DROP  "*) fail "e2e $bad failure: retention ran" ;; esac
+    e2e_new unit-new
+    case "$bad" in health) echo "$NEWV" > "$E2E/dead-on" ;; *) : > "$TMPROOT/$bad-bad" ;; esac
+    e2e yes YES YES yes
+    [ "$STATUS" -ne 0 ] && on "$NEWV" && unit_is unit-new || fail "e2e $bad failure: 'yes' was taken for ROLLBACK: $OUT"
+done
+rm -f "$TMPROOT/doctor-bad" "$TMPROOT/verify-bad"
+
+# A rollback that does not come back is said to be one.
+e2e_new unit-old; : > "$TMPROOT/verify-bad"; echo "$OLDV" > "$E2E/dead-later"
+e2e yes YES ROLLBACK
+case "$OUT" in *"ROLLBACK DID NOT COMPLETE"*) ;; *) fail "e2e: a rollback that never became healthy was not reported: $OUT" ;; esac
+rm -f "$TMPROOT/verify-bad"
+
+# An install that fails before its backup is complete has replaced nothing,
+# and says so instead of raising an alarm.
+e2e_new unit-new; : > "$E2E/opt/etc-backup"; e2e yes YES
+[ "$STATUS" -ne 0 ] && on "$OLDV" && unit_is unit-old || fail "e2e failed backup: something changed: $OUT"
+case "$OUT" in *"no unit file was replaced"*) ;; *) fail "e2e failed backup: not explained: $OUT" ;; esac
+case "$OUT" in *"could NOT be put back"*) fail "e2e failed backup: false alarm: $OUT" ;; esac
+
+# The same when the directory is there and the COPY into it fails.
+if [ "$(id -u)" -ne 0 ]; then
+    e2e_new unit-new
+    sed -i 's|^STAMP=.*|STAMP=fixed|' "$E2E/repo/ops/deploy.sh"
+    grep -q '^STAMP=fixed$' "$E2E/repo/ops/deploy.sh" || fail "e2e failed copy: setup — STAMP is not a plain assignment any more"
+    ( cd "$E2E/repo" && git -c user.name=t -c user.email=t@example.com commit -qam stamp )
+    mkdir -p "$E2E/opt/etc-backup/$OLDV-fixed/systemd" "$E2E/opt/etc-backup/$OLDV-fixed/logrotate"
+    chmod 555 "$E2E/opt/etc-backup/$OLDV-fixed/systemd"
+    e2e yes YES
+    chmod 755 "$E2E/opt/etc-backup/$OLDV-fixed/systemd"
+    [ "$STATUS" -ne 0 ] && on "$OLDV" && unit_is unit-old || fail "e2e failed copy: a unit was replaced with no backup behind it: $OUT"
+    case "$OUT" in *"no unit file was replaced"*) ;; *) fail "e2e failed copy: not explained: $OUT" ;; esac
+fi
+
+# ROLLBACK typed after something else moved the host on: nothing is undone.
+e2e_new unit-new; : > "$TMPROOT/verify-bad"
+cat > "$E2E/cand-hook" <<EOF
+mkdir -p "$E2E/opt/releases/9.9.9+g3333333" && ln -sfn releases/9.9.9+g3333333 "$E2E/opt/current"
+EOF
+sed -i "s|^    verify) |    verify) [ ! -e $E2E/cand-hook ] \|\| sh $E2E/cand-hook; |" "$E2E/opt/releases/$OLDV/cli/knapper"
+( cd "$E2E/cand" && sed -i "s|^    verify) |    verify) [ ! -e $E2E/cand-hook ] \|\| sh $E2E/cand-hook; |" cli/knapper \
+    && tar -czf "$E2E/repo/artifacts/knapper-$NEWV-linux-x64.tar.gz" . )
+e2e yes YES YES ROLLBACK
+[ "$STATUS" -ne 0 ] || fail "e2e moved host: exited 0"
+[ "$(readlink "$E2E/opt/current")" = "releases/9.9.9+g3333333" ] || fail "e2e moved host: the rollback moved a link this run did not set: $OUT"
+unit_is unit-new || fail "e2e moved host: unit files were put back under a release this run did not install"
+case "$OUT" in *"NOT rolled back, and nothing was changed"*) ;; *) fail "e2e moved host: not explained: $OUT" ;; esac
+rm -f "$TMPROOT/verify-bad"
+else
+    echo "   SKIP: whole-run cases need Linux and shasum"
+fi
 
 # Sourcing for tests must never reach the run (it would ssh).
 out=$(KNAPPER_DEPLOY_LIB=1 bash -c '. "$0"; echo SOURCED' "$SCRIPT" 2>&1)

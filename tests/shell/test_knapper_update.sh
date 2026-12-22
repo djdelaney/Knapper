@@ -287,6 +287,33 @@ run
 case "$OUT" in *"up to date"*) ;; *) fail "a newer MINOR was treated as a candidate: $OUT" ;; esac
 [ ! -s "$FIX/gh.log" ] || fail "a newer minor reached the attestation check"
 
+# ---- 4b. a waiting minor is announced once --------------------------------
+new_case minor_mail; releases v1.4.2; run
+[ "$(mails)" = 1 ] || fail "minor_mail setup: $(mails) mails"
+releases v1.4.2 v1.5.0
+run --no-mail
+[ "$(mails)" = 1 ] || fail "--no-mail announced a minor"
+run
+[ "$(mails)" = 2 ] || fail "a new minor was not announced (or a --no-mail run used it up): $(mails) mails"
+grep -q '^Subject:.*1\.5\.0 is out and needs a guided deploy' "$FIX/mailbox" || fail "the announcement's subject does not name the minor"
+run; releases v1.4.2 v1.5.0 v1.5.1; run
+[ "$(mails)" = 2 ] || fail "the same minor was announced again (now $(mails))"
+releases v1.4.2 v1.5.1 v1.6.0; run
+[ "$(mails)" = 3 ] || fail "the NEXT minor was not announced (now $(mails))"
+# With a changed verdict it rides in that mail's subject: one mail, not two.
+new_case minor_with; releases v1.4.2 v1.4.3 v1.5.0; run
+[ "$(mails)" = 1 ] || fail "a candidate plus a minor sent $(mails) mails, expected 1"
+grep -q '^Subject:.*WOULD INSTALL.*1\.5\.0 is out' "$FIX/mailbox" || fail "the minor is not in the subject of the verdict's mail"
+run; [ "$(mails)" = 1 ] || fail "the minor was mailed again after riding along"
+# A mailer that fails has announced nothing: tried again next time.
+new_case minor_broken; releases v1.4.2 v1.5.0
+mv "$BIN/sendmail" "$BIN/sendmail.ok"; printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$BIN/sendmail"; chmod +x "$BIN/sendmail"
+run
+[ "$STATUS" -eq 0 ] || fail "a failing mailer changed the exit status to $STATUS"
+mv "$BIN/sendmail.ok" "$BIN/sendmail"
+run
+[ "$(mails)" = 1 ] || fail "an announcement whose mail FAILED was not retried ($(mails) mails)"
+
 # ---- 5. refusals: each condition, broken alone ----------------------------
 # refused <case> <fragment> — after the case's setup; exit 1, says why,
 # touches nothing, never reaches a "would install".
