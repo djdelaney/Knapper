@@ -2051,12 +2051,23 @@ What a run does once every check in the table above has passed, in
    is room. Unpacks into `/opt/knapper/releases/` beside the running release
    and keeps the tarball in `/opt/knapper/`. Nothing running is touched yet,
    and a failure here is an ordinary refusal.
-2. Moves `current` with `activate-release.sh` and restarts `knapper.service`.
+2. Looks at the host again (it has been a while: a download, an attestation,
+   a doctor), writes the in-progress marker, and moves `current` with
+   `activate-release.sh --expect-current <the release it examined>`. The
+   switch stands only if `previous` now names exactly that release. If the
+   host is on some other release by now, if the marker cannot be written, or
+   if the rollback was not recorded, the link is where it was, nothing is
+   restarted, and the run is a refusal. Then it restarts `knapper.service`.
 3. Waits up to `UPDATE_HEALTH_WAIT` seconds (default 60) for `/health` to
    report the NEW build with status ok.
 4. `doctor` with the new process's environment, `verify` through the public
-   URL (a skipped check fails it, exactly like a failed one), and the new
-   release's `check-installed.sh`.
+   URL (a skipped check fails it, exactly like a failed one), the new
+   release's `check-installed.sh`, and `site-conf.sh check`.
+
+`site-conf.sh check` is also one of the checks BEFORE anything is downloaded:
+unit + site drop-in must reproduce the environment the service is running
+with. A drop-in somebody edited and has not restarted into is a refusal —
+otherwise this script's restart is what would put the edit into effect.
 
 **If anything in 2–4 fails it rolls back by itself:** `current` returns to the
 release that was running, the service is restarted, and `/health` must report
@@ -2066,7 +2077,20 @@ that build again. The outcomes:
 |---|---|---|
 | `INSTALLED …` | new patch running and verified; `previous` is the old one | nothing. Rollback, if you ever want it, is §10.4 |
 | `ROLLED BACK …` | the OLD release is running again, healthy; the unit failed | read the named output file under `/var/lib/knapper-update/`. The patch is marked and will NOT be retried: fix the cause or wait for the next patch. To retry it, delete `/var/lib/knapper-update/failed-<v>+g<ref>` |
+| `ROLLED BACK … could NOT be recorded` | the OLD release is running again, healthy | the state directory could not be written (full disk?), so nothing remembers that this patch failed. Fix that, then delete `/var/lib/knapper-update/applying`; until then every run refuses, which is what stops it installing the same patch tomorrow |
 | `ROLLBACK FAILED …` | **unknown, possibly down** | treat as an outage: §10.4 by hand. Afterwards delete `/var/lib/knapper-update/applying`; until then every run refuses |
+| `REFUSED — the switch … could not be put back` | the OLD release is still running (nothing was restarted), but `current` does not name it | do NOT restart. `activate-release.sh --show`, point `current` back by naming the running release, then delete `/var/lib/knapper-update/applying` |
+
+**A guided deploy and this timer on the same host.** Both switch with
+`--expect-current`, under `activate-release.sh`'s lock, so whichever comes
+second is refused instead of overwriting the first: the updater reports that
+the host changed under it, and `ops/deploy.sh` stops at its ACTIVATE step
+(it also stops there while `/var/lib/knapper-update/applying` exists). Neither
+restarts anything in that case. Re-run the one that was refused.
+
+**Mail.** The run records what it concluded (`last-verdict`) and, separately,
+what somebody was told (`last-notified`). A mail that failed, or a run made
+with `--no-mail`, has told nobody: the next run sends it.
 
 Two restarts is the most a bad patch costs: one onto it, one off it. The mark
 is why it is not two every morning.
@@ -2074,12 +2098,15 @@ is why it is not two every morning.
 What apply mode never does: take a MINOR, edit `/etc`, or install a unit.
 
 **Retention.** Apply mode keeps what `ops/deploy.sh`'s retention keeps: the
-running release and its rollback. Once a run has proven the host healthy on
-its release (after a verified install, or on a run that finds nothing newer)
-it removes release directories and tarballs in `/opt/knapper/` that are OLDER
-than the running version, except the one `previous` points at, and says so in
-the report (`pruned …`). It never removes anything newer than what is running
+running release and its rollback. At the end of an install the run itself
+verified — and at no other time — it removes release directories and tarballs
+in `/opt/knapper/` that are OLDER than the new release, except the one it
+replaced, and says so in the report (`pruned …`). It does this only while
+`previous` names exactly the release it switched away from and that release
+is still whole; otherwise it deletes nothing and the report says `kept every
+older release` and why. It never removes anything newer than what is running
 (a release unpacked for a guided deploy that is still at its gates), nothing
-after a rollback, and nothing whose name is not exactly a release's.
-`UPDATE_PRUNE=no` in the config turns this off; each applied patch then leaves
-about 300 MB behind, and a full disk makes step 1 refuse.
+after a rollback, nothing on a run that installed nothing, and nothing whose
+name is not exactly a release's. `UPDATE_PRUNE=no` in the config turns this
+off; each applied patch then leaves about 300 MB behind, and a full disk
+makes step 1 refuse.

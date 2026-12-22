@@ -162,6 +162,49 @@ stale=$(grep -nE '^(ExecStart|WorkingDirectory)=/opt/knapper/' "$REPO"/ops/syste
     | grep -v '=/opt/knapper/current/' || true)
 [ -z "$stale" ] || fail "a shipped unit does not run from /opt/knapper/current: $stale"
 
+# ---- --expect-current: switch only from the release the caller looked at ----
+new_base cas; release "$BASE" "$A"; release "$BASE" "$B"; release "$BASE" "$C"
+run "$A"
+run --expect-current "$A" "$B"
+[ "$STATUS" -eq 0 ] || fail "--expect-current with the right release exited $STATUS: $OUT"
+[ "$(link current)" = "releases/$B" ] && [ "$(link previous)" = "releases/$A" ] || fail "--expect-current with the right release did not switch"
+run --expect-current "$A" "$C"
+[ "$STATUS" -eq 1 ] || fail "--expect-current with a stale release exited $STATUS, expected 1"
+case "$OUT" in *"not $A"*) ;; *) fail "a stale --expect-current did not say what it found: $OUT" ;; esac
+[ "$(link current)" = "releases/$B" ] && [ "$(link previous)" = "releases/$A" ] || fail "a refused --expect-current moved a link"
+run --expect-current "$A" --previous
+[ "$STATUS" -eq 1 ] || fail "--expect-current is not honoured with --previous"
+[ "$(link current)" = "releases/$B" ] || fail "a refused --previous moved current"
+run --expect-current
+[ "$STATUS" -eq 2 ] || fail "--expect-current without a value exited $STATUS, expected 2"
+
+# ---- a switch whose rollback cannot be recorded is undone -------------------
+new_base norec; release "$BASE" "$A"; release "$BASE" "$B"; release "$BASE" "$C"
+run "$A"; run "$B"
+STUB="$TMPROOT/stub-ln"; mkdir -p "$STUB"
+cat > "$STUB/ln" <<'EOF'
+#!/bin/sh
+case "$*" in *previous.switch*) exit 1 ;; esac
+exec /bin/ln "$@"
+EOF
+chmod +x "$STUB/ln"
+_path=$PATH; PATH="$STUB:$PATH"; export PATH
+run "$C"
+PATH=$_path; export PATH
+[ "$STATUS" -eq 1 ] || fail "a switch that could not record previous exited $STATUS, expected 1: $OUT"
+[ "$(link current)" = "releases/$B" ] || fail "a switch that could not record previous was left in place: current=$(link current)"
+[ "$(link previous)" = "releases/$A" ] || fail "a switch that could not record previous changed previous: $(link previous)"
+case "$OUT" in *"put back"*) ;; *) fail "the undone switch did not say so: $OUT" ;; esac
+run --previous
+[ "$(link current)" = "releases/$A" ] || fail "after an undone switch, --previous does not lead to the recorded rollback"
+
+# ---- the guided deploy uses both guards against the unattended updater -------
+DEPLOY="$(dirname "$SCRIPT")/deploy.sh"
+grep -q 'activate-release.sh --expect-current \$CUR_VER \$NEW_VER' "$DEPLOY" \
+    || fail "deploy.sh switches with --expect-current: it does not pass the release it started from"
+grep -q 'test ! -e /var/lib/knapper-update/applying' "$DEPLOY" \
+    || fail "deploy.sh does not check for an unattended update that is mid-install before it switches"
+
 if [ "$FAILURES" -ne 0 ]; then
     echo "activate-release: $FAILURES assertion(s) failed" >&2
     exit 1

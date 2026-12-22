@@ -30,14 +30,15 @@
 #           person clears that mark (the report names the file).
 #           It never edits /etc, never installs a unit, never takes a minor.
 #
-#           Retention (apply mode only, UPDATE_PRUNE=no turns it off): once
-#           the host is PROVEN healthy on its release — after a verified
-#           install, or on a run that finds nothing newer — release
-#           directories and tarballs OLDER than the running version are
-#           removed, except the one <base>/previous names. So the host keeps
-#           the running release and its rollback, as ops/deploy.sh's retention
-#           does. Never anything newer than what is running (that is a release
-#           somebody is in the middle of deploying), never after a rollback,
+#           Retention (apply mode only, UPDATE_PRUNE=no turns it off): at
+#           the end of an install THIS run verified — and at no other time —
+#           release directories and tarballs OLDER than the new release are
+#           removed, except the one it replaced. It runs only when
+#           <base>/previous names exactly the release this run switched away
+#           from and that release is still whole; otherwise nothing is
+#           deleted and the report says why. Never anything newer than what
+#           is running (a release somebody is in the middle of deploying),
+#           never after a rollback, never on a run that installed nothing,
 #           never a name that is not exactly a release's.
 #
 # What "could take unattended" means — every line is a refusal if it fails:
@@ -165,7 +166,13 @@ STAGING="$STATE_DIR/staging"
 REPORT="$STATE_DIR/report.txt"
 : > "$REPORT"
 
-# One run at a time: two would unpack into the same staging directory.
+# One run at a time: two would unpack into the same staging directory. Where
+# flock(1) exists the state directory itself is locked, which has no window
+# between taking the lock and saying who holds it; the directory lock below
+# is what remains where it does not.
+if command -v flock >/dev/null 2>&1; then
+    exec 8<"$STATE_DIR" && flock -n 8 || { echo "knapper-update: another run holds $STATE_DIR" >&2; exit 3; }
+fi
 LOCK="$STATE_DIR/lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
     _holder=$(cat "$LOCK/pid" 2>/dev/null || true)
@@ -192,10 +199,16 @@ finish() {
     say ""
     say "verdict   $3"
     [ -z "$FOOTER" ] || say "          $FOOTER"
-    _last=$(cat "$STATE_DIR/last-verdict" 2>/dev/null || true)
-    if [ "$VERDICT" != "$_last" ]; then
-        printf '%s\n' "$VERDICT" > "$STATE_DIR/last-verdict"
-        notify "$3"
+    # Two records: what the last run CONCLUDED, and what a person was last
+    # TOLD. A mail that failed, or a run made with --no-mail, has told nobody,
+    # so the next run still owes the mail. (A host that only has the first
+    # record was told it: that is what the file meant before there were two.)
+    [ -e "$STATE_DIR/last-notified" ] || cp "$STATE_DIR/last-verdict" "$STATE_DIR/last-notified" 2>/dev/null \
+        || : > "$STATE_DIR/last-notified"
+    printf '%s\n' "$VERDICT" > "$STATE_DIR/last-verdict"
+    _told=$(cat "$STATE_DIR/last-notified" 2>/dev/null || true)
+    if [ "$VERDICT" != "$_told" ] && notify "$3"; then
+        printf '%s\n' "$VERDICT" > "$STATE_DIR/last-notified"
     fi
     exit "$STATUS"
 }
@@ -205,18 +218,22 @@ transient() { say "  ??      $1"; finish 3 "$(cat "$STATE_DIR/last-verdict" 2>/d
 # Mail on a CHANGED verdict only. A transient failure keeps the previous
 # verdict (above), so a GitHub outage does not mail, and neither does the
 # same refusal every morning.
+# Returns 0 when a person has been told as well as this host can tell them,
+# 1 when the mail is still owed (it failed, or --no-mail held it back).
 notify() {
-    [ "$MAIL" -eq 1 ] || return 0
+    [ "$MAIL" -eq 1 ] || return 1
     [ -n "$UPDATE_MAILTO" ] || return 0
     _subject="[knapper-update] $(hostname 2>/dev/null || echo host): $1"
     if command -v sendmail >/dev/null 2>&1; then
         { printf 'To: %s\nSubject: %s\n\n' "$UPDATE_MAILTO" "$_subject"; cat "$REPORT"; } | sendmail -t \
-            || say "  (mail to $UPDATE_MAILTO FAILED)"
+            || { say "  (mail to $UPDATE_MAILTO FAILED — it will be tried again on the next run)"; return 1; }
     elif command -v mail >/dev/null 2>&1; then
-        mail -s "$_subject" "$UPDATE_MAILTO" < "$REPORT" || say "  (mail to $UPDATE_MAILTO FAILED)"
+        mail -s "$_subject" "$UPDATE_MAILTO" < "$REPORT" \
+            || { say "  (mail to $UPDATE_MAILTO FAILED — it will be tried again on the next run)"; return 1; }
     else
         say "  (no sendmail or mail on this host — the report is in the journal only)"
     fi
+    return 0
 }
 
 api() { curl -fsS -m "$UPDATE_CURL_TIMEOUT" -H 'Accept: application/vnd.github+json' "$UPDATE_API/$1"; }
@@ -232,16 +249,24 @@ older_than() {
         exit 1 }'
 }
 
-# prune_old <running-version> — see "Retention" at the top. Called only after
-# this run has itself proven the host healthy on <running-version>.
+# prune_old <installed-version> <replaced-version> — see "Retention" at the
+# top. Called only at the end of an install this run verified.
 prune_old() {
     [ "$MODE" = apply ] || return 0
     case "$UPDATE_PRUNE" in yes) ;; *) return 0 ;; esac
     _cur=$(readlink "$BASE/current" 2>/dev/null || true); _cur=${_cur#releases/}
     _prev=$(readlink "$BASE/previous" 2>/dev/null || true); _prev=${_prev#releases/}
-    # The link and the proven version must agree, or nothing is known about
-    # what is safe to remove.
-    [ "$_cur" = "$1" ] || return 0
+    # Deleting is only safe while the rollback is known and present. Anything
+    # else — a link that names some other release, or none, or a release that
+    # is no longer whole — and every older release is somebody's only way back.
+    if [ "$_cur" != "$1" ] || [ "$_prev" != "$2" ] || [ "$_prev" = "$_cur" ]; then
+        say "  kept    every older release: current is '${_cur:-not a link}' and previous is '${_prev:-not a link}', expected $1 and $2"
+        return 0
+    fi
+    if [ ! -x "$BASE/releases/$_prev/mcp/Knapper.Mcp" ] || [ ! -x "$BASE/releases/$_prev/cli/knapper" ]; then
+        say "  kept    every older release: the rollback releases/$_prev is not a complete release"
+        return 0
+    fi
     for _p in "$BASE"/releases/*; do
         [ -d "$_p" ] && [ ! -L "$_p" ] || continue
         _v=${_p##*/}
@@ -299,6 +324,21 @@ sh "$BASE/current/ops/check-installed.sh" "$@" >"$STATE_DIR/check-running.txt" 2
     || refuse "/etc does not match the RUNNING release (check-installed.sh exit $?; output in $STATE_DIR/check-running.txt) — with local drift present, a release's own change cannot be told from it"
 ok "/etc matches the running release"
 
+# check-installed.sh proves the unit files; it does not judge the VALUES in
+# the site drop-in. site-conf.sh does: unit + drop-in must reproduce the
+# environment the service is running with. Without it, a drop-in somebody
+# edited and never restarted into would be put into effect by this script's
+# restart, under a report that says nothing changed.
+site_conf_check() {
+    set -- check
+    [ -z "$SYSTEMD_DIR" ] || set -- "$@" --systemd-dir "$SYSTEMD_DIR"
+    [ -z "$ENVIRON_FILE" ] || set -- "$@" --environ "$ENVIRON_FILE"
+    sh "$BASE/current/ops/site-conf.sh" "$@"
+}
+site_conf_check >"$STATE_DIR/site-conf-running.txt" 2>&1 \
+    || refuse "the site drop-in does not reproduce the environment the service is running with (site-conf.sh check exit $?; output in $STATE_DIR/site-conf-running.txt) — a restart would change the service's configuration, and that is a person's decision"
+ok "unit + site drop-in reproduce the running service's environment"
+
 # ── 2. is there a newer patch of this minor? ────────────────────────────────
 R_CORE=${RUNNING%%+*}
 R_MAJOR=${R_CORE%%.*}; _rest=${R_CORE#*.}; R_MINOR=${_rest%%.*}; R_PATCH=${_rest#*.}
@@ -320,7 +360,6 @@ NEWER_MINOR=$(printf '%s\n' "$VERSIONS" | awk -F. -v M="$R_MAJOR" -v N="$R_MINOR
 
 if [ -z "$CAND" ]; then
     say "candidate none — $R_CORE is the newest patch of $R_MAJOR.$R_MINOR"
-    prune_old "$RUNNING"
     finish 0 "current $R_CORE" "up to date"
 fi
 CAND_TAG="v$CAND"
@@ -495,8 +534,19 @@ cp "$DL/$TARBALL" "$BASE/$TARBALL.part" && mv "$BASE/$TARBALL.part" "$BASE/$TARB
 # ── point of no return ──────────────────────────────────────────────────────
 # From the link move until the checks finish, a signal must not leave the
 # host on a release nobody verified with no record of it.
+# Everything above took a while (a download, an attestation, a doctor). The
+# decision was made about the host as it was THEN: look again before acting.
+_h=$(curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null) || _h=
+[ "$(printf '%s' "$_h" | jq -r '.version // empty' 2>/dev/null)" = "$RUNNING" ] \
+    && [ "$(readlink "$BASE/current" 2>/dev/null)" = "releases/$RUNNING" ] \
+    || refuse "the host changed while this run was checking $NEW_VER: it is no longer running $RUNNING from $BASE/current (another deploy?) — nothing was switched"
+
 trap '' INT TERM
-printf '%s -> %s at %s\n' "$RUNNING" "$NEW_VER" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$STATE_DIR/applying"
+# The marker is what makes an interrupted apply visible to the next run. No
+# marker, no switch.
+printf '%s -> %s at %s\n' "$RUNNING" "$NEW_VER" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$STATE_DIR/applying.tmp" \
+    && mv "$STATE_DIR/applying.tmp" "$STATE_DIR/applying" && [ -s "$STATE_DIR/applying" ] \
+    || { rm -f "${STATE_DIR:?}/applying.tmp" "${STATE_DIR:?}/applying"; trap 'exit 3' INT TERM; refuse "could not write $STATE_DIR/applying — without that record an interrupted install would go unnoticed, so nothing was switched"; }
 
 # wait_health <version> — /health answers ok AND reports that build.
 wait_health() {
@@ -517,12 +567,21 @@ wait_health() {
 rollback() {
     say "  FAILED  $1"
     say "rollback  to $RUNNING"
-    printf '%s: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" > "$STATE_DIR/failed-$NEW_VER"
-    if sh "$BASE/releases/$RUNNING/ops/activate-release.sh" --base "$BASE" "$RUNNING" >"$STATE_DIR/activate-rollback.txt" 2>&1 \
+    _marked=1
+    printf '%s: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" > "$STATE_DIR/failed-$NEW_VER" 2>/dev/null \
+        && [ -s "$STATE_DIR/failed-$NEW_VER" ] || _marked=0
+    sh "$BASE/releases/$RUNNING/ops/activate-release.sh" --base "$BASE" "$RUNNING" >"$STATE_DIR/activate-rollback.txt" 2>&1
+    if [ "$(readlink "$BASE/current" 2>/dev/null)" = "releases/$RUNNING" ] \
         && systemctl restart knapper.service && wait_health "$RUNNING"; then
         ok "rolled back: /health reports $RUNNING, status ok"
-        rm -f "${STATE_DIR:?}/applying"
         FOOTER="apply mode: $NEW_VER was installed, failed its checks and was ROLLED BACK; $RUNNING is running"
+        if [ "$_marked" -eq 0 ]; then
+            # Nothing remembers that this release failed, so tomorrow would
+            # install it again. The in-progress marker is left to stop that.
+            say "  FAILED  could not write $STATE_DIR/failed-$NEW_VER"
+            finish 1 "apply-failed-unrecorded $NEW_VER" "ROLLED BACK — $NEW_VER failed after install ($1), and that could NOT be recorded. Every run refuses until a person fixes $STATE_DIR and removes $STATE_DIR/applying"
+        fi
+        rm -f "${STATE_DIR:?}/applying"
         finish 1 "apply-failed $NEW_VER" "ROLLED BACK — $NEW_VER failed after install: $1"
     fi
     # The marker stays: the next run refuses instead of guessing.
@@ -530,10 +589,32 @@ rollback() {
     finish 1 "rollback-failed $NEW_VER" "ROLLBACK FAILED — $NEW_VER failed ($1) and $RUNNING did not come back healthy. Act now: runbook §10.4"
 }
 
-sh "$BASE/current/ops/activate-release.sh" --base "$BASE" "$NEW_VER" >"$STATE_DIR/activate.txt" 2>&1 \
-    || { rm -f "${STATE_DIR:?}/applying"; trap 'exit 3' INT TERM; refuse "activate-release.sh refused $NEW_VER (output in $STATE_DIR/activate.txt) — the link was not moved"; }
-[ "$(readlink "$BASE/current")" = "releases/$NEW_VER" ] || rollback "current did not move to releases/$NEW_VER"
-ok "current -> releases/$NEW_VER"
+# Switch only if current is STILL the release this run examined, and accept
+# the switch only if the way back was recorded: `previous` must name exactly
+# the release being left. Nothing has been restarted yet, so every way out of
+# this block that is not a clean switch puts the link back and stops.
+sh "$BASE/current/ops/activate-release.sh" --base "$BASE" --expect-current "$RUNNING" "$NEW_VER" >"$STATE_DIR/activate.txt" 2>&1; _arc=$?
+_c=$(readlink "$BASE/current" 2>/dev/null || true); _p=$(readlink "$BASE/previous" 2>/dev/null || true)
+if [ "$_arc" -ne 0 ] || [ "$_c" != "releases/$NEW_VER" ] || [ "$_p" != "releases/$RUNNING" ]; then
+    if [ "$_c" != "releases/$NEW_VER" ] && [ "$_c" != "releases/$RUNNING" ]; then
+        # Neither the release this run was leaving nor the one it was
+        # installing: somebody else switched this host. Not ours to undo.
+        rm -f "${STATE_DIR:?}/applying"; trap 'exit 3' INT TERM
+        refuse "the host changed while this run was checking $NEW_VER: $BASE/current is now '${_c:-not a link}', not releases/$RUNNING (another deploy?) — this run switched nothing and restarted nothing"
+    fi
+    if [ "$_c" = "releases/$NEW_VER" ]; then
+        sh "$BASE/releases/$RUNNING/ops/activate-release.sh" --base "$BASE" "$RUNNING" >>"$STATE_DIR/activate.txt" 2>&1
+        _c=$(readlink "$BASE/current" 2>/dev/null || true)
+    fi
+    if [ "$_c" = "releases/$RUNNING" ]; then
+        rm -f "${STATE_DIR:?}/applying"; trap 'exit 3' INT TERM
+        refuse "the switch to $NEW_VER did not complete with its rollback recorded (activate-release.sh exit $_arc, previous is '${_p:-not a link}'; output in $STATE_DIR/activate.txt) — current is on $RUNNING, nothing was restarted"
+    fi
+    # The marker stays: the links are not what any run can reason about.
+    FOOTER="apply mode: nothing was restarted — the service still runs $RUNNING — but $BASE/current is '${_c:-not a link}'"
+    finish 1 "links-inconsistent $NEW_VER" "REFUSED — the switch to $NEW_VER failed and current could not be put back. Do NOT restart knapper.service; fix $BASE/current and $BASE/previous by hand (activate-release.sh --show), then remove $STATE_DIR/applying"
+fi
+ok "current -> releases/$NEW_VER, previous -> releases/$RUNNING"
 
 systemctl restart knapper.service || rollback "systemctl restart knapper.service failed"
 wait_health "$NEW_VER" || rollback "/health did not report $NEW_VER with status ok within ${UPDATE_HEALTH_WAIT}s of the restart"
@@ -558,8 +639,12 @@ sh "$BASE/current/ops/check-installed.sh" "$@" >"$STATE_DIR/check-after.txt" 2>&
     || rollback "check-installed.sh failed on the running $NEW_VER (output in $STATE_DIR/check-after.txt)"
 ok "/etc matches the running release"
 
+site_conf_check >"$STATE_DIR/site-conf-after.txt" 2>&1 \
+    || rollback "the site drop-in does not reproduce the environment $NEW_VER is running with (output in $STATE_DIR/site-conf-after.txt)"
+ok "unit + site drop-in reproduce the running service's environment"
+
 rm -f "${STATE_DIR:?}/applying"
-prune_old "$NEW_VER"
+prune_old "$NEW_VER" "$RUNNING"
 FOOTER="apply mode: $NEW_VER is running; rollback: sh $BASE/current/ops/activate-release.sh --previous && systemctl restart knapper.service   (back to $RUNNING)"
 # Keyed as "current": tomorrow's "up to date" is the same answer, not news.
 finish 0 "current $CAND" "INSTALLED $NEW_VER over $RUNNING — verified after restart"

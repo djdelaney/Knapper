@@ -61,7 +61,25 @@ cat > "$BIN/gh" <<'EOF'
 #!/bin/sh
 [ "$1" = --version ] && { echo "gh version 9.9.9 (test)"; exit 0; }
 printf '%s\n' "$*" >> "$FIX/gh.log"
+# Something else happening on the host while this run is mid-verification.
+if [ -x "$FIX/gh-hook" ]; then mv "$FIX/gh-hook" "$FIX/gh-hook.done"; "$FIX/gh-hook.done"; fi
 exit "$(cat "$FIX/gh-rc" 2>/dev/null || echo 0)"
+EOF
+# date: the last thing the updater runs before it switches (it stamps the
+# in-progress marker), once the tarball is beside the releases. A hook here is
+# "something else switched the host after the final look, before the switch".
+cat > "$BIN/date" <<'EOF'
+#!/bin/sh
+if [ -x "$FIX/date-hook" ] && ls "$FIX"/opt/knapper-1.4.3+*.tar.gz >/dev/null 2>&1; then
+    mv "$FIX/date-hook" "$FIX/date-hook.done"; "$FIX/date-hook.done"
+fi
+exec /bin/date "$@"
+EOF
+# ln: can be told to fail for the `previous` link alone.
+cat > "$BIN/ln" <<'EOF'
+#!/bin/sh
+if [ -e "$FIX/ln-previous-fails" ]; then case "$*" in *previous.switch*) exit 1 ;; esac; fi
+exec /bin/ln "$@"
 EOF
 # systemctl: `show` answers from fixture files; `restart knapper.service` is
 # the service coming up on whatever <base>/current points at — or failing to,
@@ -83,6 +101,11 @@ case "$1 ${2:-}" in
             grep -v '^# drift$' "$FIX/etc/knapper.service" > "$FIX/etc/.k"; cat "$FIX/etc/.k" > "$FIX/etc/knapper.service"; rm "$FIX/etc/.k"
             if [ "$v" = "$(cat "$FIX/etc-drift-on")" ]; then echo '# drift' >> "$FIX/etc/knapper.service"; fi
         fi
+        # A build under which the site drop-in stops matching the service.
+        if [ -e "$FIX/site-drift-on" ]; then
+            val=/vault; [ "$v" != "$(cat "$FIX/site-drift-on")" ] || val=/elsewhere
+            printf '[Service]\nEnvironment=Vault__RootPath=%s\n' "$val" > "$FIX/etc/knapper.service.d/site.conf"
+        fi
         if [ -e "$FIX/health-dead" ]; then mv "$FIX/http/health" "$FIX/http/health.gone" 2>/dev/null; exit 0; fi
         if [ -e "$FIX/never-starts" ] && [ "$v" = "$(cat "$FIX/never-starts")" ]; then exit 0; fi
         st=ok
@@ -93,6 +116,7 @@ exit 0
 EOF
 cat > "$BIN/sendmail" <<'EOF'
 #!/bin/sh
+if [ -e "$FIX/sendmail-fails" ]; then cat > /dev/null; exit 75; fi
 { echo "=== MESSAGE"; cat; } >> "$FIX/mailbox"
 EOF
 command -v sha256sum >/dev/null 2>&1 || cat > "$BIN/sha256sum" <<'EOF'
@@ -127,7 +151,7 @@ esac
 EOF
     printf '#!/bin/sh\n' > "$1/mcp/Knapper.Mcp"
     chmod +x "$1/cli/knapper" "$1/mcp/Knapper.Mcp"
-    cp "$ROOT/ops/check-installed.sh" "$ROOT/ops/activate-release.sh" "$1/ops/"
+    cp "$ROOT/ops/check-installed.sh" "$ROOT/ops/activate-release.sh" "$ROOT/ops/site-conf.sh" "$1/ops/"
     printf '[Service]\nExecStart=/x\n' > "$1/ops/systemd/knapper.service"
     printf 'rotate 4\n' > "$1/ops/logrotate/knapper-sync-log"
     printf 'monitor v1\n' > "$1/ops/monitor/knapper-monitor.sh"
@@ -144,6 +168,9 @@ new_case() {
     ln -s "releases/$RUN" "$BASE/current"
     cp "$BASE/current/ops/systemd/knapper.service" "$ETC/"
     cp "$BASE/current/ops/logrotate/knapper-sync-log" "$LR/"
+    # The site drop-in, carrying what $FIX/environ says the service runs with.
+    mkdir -p "$ETC/knapper.service.d"
+    printf '[Service]\nEnvironment=Vault__RootPath=/vault\n' > "$ETC/knapper.service.d/site.conf"
     printf 'UPDATE_REPO=owner/knapper\nUPDATE_MAILTO=ops@example.com\n' > "$FIX/conf"
     if [ "$CASE_MODE" = apply ]; then
         printf 'UPDATE_MODE=apply\nUPDATE_VERIFY_URL=https://mcp.example.com/\nUPDATE_VERIFY_ENV=%s\nUPDATE_HEALTH_WAIT=4\nUPDATE_HEALTH_POLL=0\n' "$FIX/verify.env" >> "$FIX/conf"
@@ -276,6 +303,13 @@ refused() {
 health() { printf '%s' "$1" > "$FIX/http/health"; }
 
 refusal_cases() {
+# the site drop-in must reproduce what the service is running with
+new_case h_site; printf '[Service]\nEnvironment=Vault__RootPath=/elsewhere\n' > "$ETC/knapper.service.d/site.conf"
+refused "a site drop-in the service is not running with" "site drop-in does not reproduce"
+new_case h_site_dropped; printf '[Service]\n' > "$ETC/knapper.service.d/site.conf"
+refused "a site drop-in that lost a value the service runs with" "site drop-in does not reproduce"
+new_case h_site_none; rm -r "$ETC/knapper.service.d"
+refused "no site drop-in" "site drop-in does not reproduce"
 # the host
 new_case h_down; rm "$FIX/http/health"; refused "service down" "/health did not answer"
 new_case h_dirty; health "{\"status\":\"ok\",\"version\":\"$RUN.dirty\",\"vault\":{\"conflictFiles\":[]},\"sync\":{\"mutationsAllowed\":true}}"
@@ -407,7 +441,7 @@ case "$OUT" in *"WOULD INSTALL $NEW"*) ;; *) fail "--report over an apply config
 
 # ---- 10. apply: the good path ----------------------------------------------
 CASE_MODE=apply
-etc_snapshot() { ( cd "$FIX" && cat etc/* logrotate/* | cksum ); }
+etc_snapshot() { ( cd "$FIX" && find etc logrotate -type f | sort | xargs cat | cksum ); }
 on_release() { [ "$(readlink "$BASE/current")" = "releases/$1" ] && [ "$(jq -r .version "$FIX/http/health")" = "$1" ]; }
 
 new_case a_good; etc_before=$(etc_snapshot)
@@ -565,18 +599,25 @@ case "$OUT" in *"pruned  releases/$RUN"*|*"pruned  releases/$NEW"*) fail "the re
 sh "$BASE/current/ops/activate-release.sh" --base "$BASE" --previous >/dev/null 2>&1 || fail "activate-release --previous failed after retention ran"
 [ "$(readlink "$BASE/current")" = "releases/$RUN" ] && [ -x "$BASE/current/cli/knapper" ] || fail "the kept rollback release is not usable"
 
-# On a run that finds nothing newer: the same rule, and `previous` is kept
-# even though it is older than what runs.
-new_case p_idle; releases v1.4.2 v1.4.1; clutter; ln -s "releases/$OLD_A" "$BASE/previous"
+# A run that installs nothing deletes nothing — with a `previous`, with a
+# stale one, or with none (then every older release is the only way back).
+for _prev in "$OLD_A" none; do
+    new_case "p_idle_$_prev"; releases v1.4.2 v1.4.1; clutter
+    [ "$_prev" = none ] || ln -s "releases/$_prev" "$BASE/previous"
+    before=$(snapshot)
+    run
+    [ "$STATUS" -eq 0 ] || fail "an up-to-date run with older releases exited $STATUS: $OUT"
+    case "$OUT" in *"up to date"*) ;; *) fail "an up-to-date run with older releases is not 'up to date': $OUT" ;; esac
+    [ "$(snapshot)" = "$before" ] || fail "an up-to-date run (previous: $_prev) removed or changed something"
+    case "$OUT" in *"pruned  "*) fail "an up-to-date run says it pruned" ;; esac
+done
+
+# Retention needs the rollback it is keeping to be whole.
+new_case p_rollback_broken; clutter; chmod -x "$BASE/releases/$RUN/mcp/Knapper.Mcp"
 run
-[ "$STATUS" -eq 0 ] || fail "an up-to-date run with older releases exited $STATUS: $OUT"
-case "$OUT" in *"up to date"*) ;; *) fail "an up-to-date run with older releases is not 'up to date': $OUT" ;; esac
-gone "$OLD_B" && gone "$OLD_MINOR" || fail "an up-to-date run left older releases"
-kept "$OLD_A" || fail "an up-to-date run removed the release 'previous' points at"
-[ -d "$BASE/releases/$RUN" ] && [ -f "$BASE/knapper-$RUN-linux-x64.tar.gz" ] || fail "an up-to-date run removed the running release"
-bystanders_kept "an up-to-date run"
-[ "$(restarts)" = 0 ] || fail "retention on an up-to-date run restarted the service"
-on_release "$RUN" || fail "retention on an up-to-date run moved the host"
+on_release "$NEW" || fail "an install over a release with a broken server binary did not land: $OUT"
+all_kept "a rollback release that is not whole"
+case "$OUT" in *"not a complete release"*) ;; *) fail "retention was skipped without saying why: $OUT" ;; esac
 
 # Off means off, and anything that is not exactly "yes" is off.
 for _v in no maybe; do
@@ -610,6 +651,120 @@ CASE_MODE=apply
 new_case p_flag_idle; releases v1.4.2; clutter; before=$(snapshot)
 run --report
 [ "$(snapshot)" = "$before" ] || fail "--report over an apply config removed something"
+
+# ---- 14. the switch: its rollback is recorded, or it does not happen ---------
+# not_switched <case> <fragment> — exit 1 saying why, the host exactly where
+# it was, the service never restarted, nothing deleted, no marker left.
+not_switched() {
+    [ "$STATUS" -eq 1 ] || fail "$1: exited $STATUS, expected 1: $OUT"
+    case "$OUT" in *"$2"*) ;; *) fail "$1: did not say '$2': $OUT" ;; esac
+    case "$OUT" in *"INSTALLED $NEW"*) fail "$1: reported INSTALLED" ;; esac
+    on_release "$RUN" || fail "$1: the host is not on $RUN (current=$(readlink "$BASE/current"))"
+    [ "$(restarts)" = 0 ] || fail "$1: the service was restarted $(restarts) time(s)"
+    [ ! -e "$STATE/applying" ] || fail "$1: the in-progress marker was left, though nothing was switched"
+    [ -d "$BASE/releases/$RUN" ] || fail "$1: the running release was removed"
+}
+# `previous` cannot be written: activate-release.sh undoes its own switch.
+new_case s_prev_fails; clutter; ln -s "releases/$OLD_A" "$BASE/previous"; : > "$FIX/ln-previous-fails"
+run
+not_switched "a previous link that cannot be written" "did not complete with its rollback recorded"
+all_kept "a previous link that cannot be written"
+[ "$(readlink "$BASE/previous")" = "releases/$OLD_A" ] || fail "a failed switch changed previous"
+# An activate-release.sh that switches and exits 0 WITHOUT recording previous
+# (what every release before this one shipped): the updater must not take its
+# word. This is the case that used to end with the rollback deleted.
+legacy_activate() {
+    cat > "$1" <<'EOF'
+#!/bin/sh
+b=
+while [ $# -gt 1 ]; do case "$1" in --base) b=$2; shift 2 ;; --expect-current) shift 2 ;; *) shift ;; esac; done
+rm -f "$b/current"; /bin/ln -s "releases/$1" "$b/current"
+echo "switched, but could not record previous" >&2
+exit 0
+EOF
+}
+new_case s_prev_legacy; clutter; ln -s "releases/$OLD_A" "$BASE/previous"
+legacy_activate "$BASE/releases/$RUN/ops/activate-release.sh"
+run
+not_switched "a switch that did not record its rollback" "did not complete with its rollback recorded"
+all_kept "a switch that did not record its rollback"
+kept "$RUN" || fail "the release the host was on was removed after a switch that did not record it"
+
+# ---- 15. another deploy lands while this run is working ----------------------
+# other_deploy <hook-file> — a guided deploy of a newer MINOR completing.
+other_deploy() {
+    tree "$BASE/releases/$NEWER_MINOR" "$NEWER_MINOR"
+    cat > "$1" <<EOF
+#!/bin/sh
+rm -f "$BASE/current"; /bin/ln -s "releases/$NEWER_MINOR" "$BASE/current"
+printf '{"status":"ok","version":"$NEWER_MINOR","vault":{"conflictFiles":[]},"sync":{"mutationsAllowed":true,"blockedReason":null}}' > "$FIX/http/health"
+EOF
+    chmod +x "$1"
+}
+# left_alone <case> <fragment> — the other deploy's result stands.
+left_alone() {
+    [ "$STATUS" -eq 1 ] || fail "$1: exited $STATUS, expected 1: $OUT"
+    case "$OUT" in *"$2"*) ;; *) fail "$1: did not say '$2': $OUT" ;; esac
+    on_release "$NEWER_MINOR" || fail "$1: the host was moved off the release the other deploy installed (current=$(readlink "$BASE/current")) — a silent downgrade across a minor"
+    [ "$(restarts)" = 0 ] || fail "$1: the service was restarted $(restarts) time(s) over somebody else's deploy"
+    [ ! -e "$STATE/applying" ] || fail "$1: the in-progress marker was left, though this run switched nothing"
+    [ ! -e "$BASE/previous" ] || fail "$1: previous was written over somebody else's deploy"
+}
+# While the candidate is being verified: caught by the last look before the switch.
+new_case g_early; other_deploy "$FIX/gh-hook"
+run
+left_alone "a deploy during verification" "no longer running $RUN"
+# After that last look, before the switch: caught by --expect-current.
+new_case g_late; other_deploy "$FIX/date-hook"
+run
+[ -e "$FIX/date-hook.done" ] || fail "the late-deploy fixture never fired"
+left_alone "a deploy between the last look and the switch" "is now 'releases/$NEWER_MINOR'"
+
+# ---- 16. the records an install depends on -----------------------------------
+# No in-progress marker, no switch.
+new_case m_applying; mkdir -p "$STATE/applying.tmp"
+run
+not_switched "an in-progress marker that cannot be written" "could not write"
+# A failure that cannot be remembered is not retried tomorrow: the
+# in-progress marker stays and every run refuses.
+new_case m_failed; mkdir -p "$STATE"; ln -s "$FIX/nowhere/mark" "$STATE/failed-$NEW"; echo 1 > "$FIX/verify-rc"
+run
+[ "$STATUS" -eq 1 ] || fail "an unrecordable failure exited $STATUS, expected 1"
+case "$OUT" in *"ROLLED BACK"*"could NOT be recorded"*) ;; *) fail "an unrecordable failure was not reported as one: $OUT" ;; esac
+on_release "$RUN" || fail "an unrecordable failure did not roll back"
+[ -e "$STATE/applying" ] || fail "an unrecordable failure removed the in-progress marker — tomorrow would install it again"
+run
+[ "$STATUS" -eq 1 ] || fail "the run after an unrecordable failure exited $STATUS, expected 1"
+case "$OUT" in *"earlier apply was interrupted"*) ;; *) fail "the run after an unrecordable failure did not refuse: $OUT" ;; esac
+[ "$(restarts)" = 0 ] || fail "the run after an unrecordable failure restarted the service"
+
+# The site drop-in is checked again on the new build.
+new_case r_site; echo "$NEW" > "$FIX/site-drift-on"
+rolled_back "a site drop-in that stops matching on the new build" "site drop-in does not reproduce"
+
+# ---- 17. a mail that was not delivered is still owed --------------------------
+CASE_MODE=report
+new_case n_fail; : > "$FIX/sendmail-fails"
+run
+[ "$STATUS" -eq 0 ] || fail "a failed mail changed the exit status to $STATUS"
+[ ! -s "$FIX/mailbox" ] || fail "the failing-mail fixture delivered"
+case "$OUT" in *"FAILED"*) ;; *) fail "a failed mail was not reported in the run's output: $OUT" ;; esac
+rm "$FIX/sendmail-fails"
+run
+[ "$(mails)" = 1 ] || fail "a mail that failed was not sent on the next run ($(mails) delivered)"
+run
+[ "$(mails)" = 1 ] || fail "a delivered verdict was mailed again"
+new_case n_nomail
+run --no-mail
+[ ! -s "$FIX/mailbox" ] || fail "--no-mail mailed"
+run
+[ "$(mails)" = 1 ] || fail "a verdict first seen under --no-mail was never mailed ($(mails) delivered)"
+# A host upgraded from the one-record scheme was told its last verdict.
+new_case n_legacy
+run
+rm "$STATE/last-notified"
+run
+[ "$(mails)" = 1 ] || fail "a host with only last-verdict was mailed its old verdict again"
 CASE_MODE=report
 
 if [ "$FAILURES" -ne 0 ]; then

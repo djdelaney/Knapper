@@ -170,10 +170,16 @@ that is not 40 hex. `--build-local` is the escape hatch (`ops/publish.sh`).
   every later run refuses until a person has looked. Apply refuses to start
   without `UPDATE_VERIFY_URL` (https, never loopback) and `UPDATE_VERIFY_ENV`.
   It never takes a minor and never writes `/etc`. Retention (apply only,
-  `UPDATE_PRUNE=no` to disable) runs only after THIS run proved the host
-  healthy, and removes only releases OLDER than the running one, never
-  `previous`: a newer directory is somebody's guided deploy waiting at a
-  gate, and deleting after a rollback would delete the evidence. Exit 1
+  `UPDATE_PRUNE=no` to disable) runs only at the end of an install THIS run
+  verified, only while `previous` names exactly the release it left, and
+  removes only releases OLDER than the new one: a newer directory is
+  somebody's guided deploy waiting at a gate, and an older one is the only
+  way back whenever `previous` is not what it should be. The switch itself
+  is compare-and-swap (`activate-release.sh --expect-current`, also used by
+  `ops/deploy.sh`) and is undone if `previous` cannot be recorded; do not
+  weaken either, or turn a post-switch check into a warning. `site-conf.sh
+  check` gates the run before and after. "Concluded" (`last-verdict`) and
+  "told somebody" (`last-notified`) are separate records on purpose. Exit 1
   is a refusal or a rollback (the unit fails), exit 3 is "could not find out"
   (quiet, previous verdict kept); it mails on a CHANGED verdict only, and a
   successful install is keyed like "up to date" so the next morning is not
