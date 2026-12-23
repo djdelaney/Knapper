@@ -14,8 +14,8 @@
     <PackageVersion Include="Microsoft.Extensions.Configuration.Binder"               Version="11.0.1" />
 
     <!-- MCP server -->
-    <PackageVersion Include="ModelContextProtocol"              Version="2.4.1" />
-    <PackageVersion Include="ModelContextProtocol.AspNetCore"   Version="2.4.1" />
+    <PackageVersion Include="ModelContextProtocol"              Version="2.5.0" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore"   Version="2.5.0" />
     <!-- Cloudflare Access assertion validation at the origin (AccessAuth). -->
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
     <!-- Transitive pin (CentralPackageTransitivePinningEnabled): JwtBearer →
