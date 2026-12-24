@@ -10,6 +10,11 @@ updates:
   - package-ecosystem: "nuget"
     # Central Package Management: every version lives in the root
     # Directory.Packages.props, so one directory covers every project.
+    #
+    # The updater image may not ship the SDK the projects target. It installs
+    # one only from a global.json; without it every project fails with
+    # NETSDK1045 and the job still reports success (docs/extending.md, "Build
+    # conventions").
     directory: "/"
     schedule:
       interval: "weekly"
@@ -31,8 +36,9 @@ updates:
           - "coverlet.*"
           - "Shouldly"
     ignore:
-      # A .NET major is a TFM move (Directory.Build.props, every workflow's
-      # dotnet-version, the cloud setup script), never a routine weekly bump.
+      # A .NET major is a TFM move (Directory.Build.props, global.json, every
+      # workflow's dotnet-version, the cloud setup script), never a routine
+      # weekly bump.
       - dependency-name: "Microsoft.Extensions.*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.AspNetCore.*"

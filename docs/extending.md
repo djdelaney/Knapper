@@ -258,6 +258,24 @@ resolving to the wrong member of a pair, or to a shell that is not there:
   editing both files.
 - `TreatWarningsAsErrors` repo-wide. Unix-only (`SupportedOSPlatform`
   linux+macos in `Directory.Build.props`) — don't add Windows guards.
+- **`global.json` exists for Dependabot, and moves with every
+  `TargetFramework` bump.** Dependabot's NuGet updater image carries its own
+  SDKs (newest 10.0.400 when checked, 2026-12-21) and installs another only
+  when a `global.json` names a complete, released `sdk.version`: `11.0.100`,
+  not `11.0`. Without the file every net11.0 project failed to load, no
+  package was found, and the job still reported success: all five NuGet runs
+  from 2026-11-23 to 2026-12-21 were green and proposed nothing. To check,
+  search the run's log, never its status:
+
+  ```sh
+  gh run list --workflow "Dependabot Updates"
+  gh run view <id> --log | grep -E 'NETSDK1045|added to install list'
+  ```
+
+  `NETSDK1045` means it is broken; a healthy run names the SDK it installs.
+  `rollForward: latestFeature` accepts any newer 11.0 SDK, so the file does
+  not pin what CI or a developer builds with, but an SDK older than the named
+  version, or only a different major, is refused.
 
 ### Adding a file under `ops/`
 
