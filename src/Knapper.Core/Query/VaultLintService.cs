@@ -85,6 +85,7 @@ public sealed class VaultLintService(
     public LintResult Lint(LintQuery query, CancellationToken ct = default)
     {
         var checks = ResolveChecks(query.Checks);
+        var named = ResolvePaths(query);
         var generationStart = generation.Current;
 
         // Read before the fingerprint, because the baseline is part of what
@@ -94,7 +95,7 @@ public sealed class VaultLintService(
         // the one call its error message recommends.
         var baseline = query.All ? null : _baselines.Read();
         var fingerprint = QueryCursor.Fingerprint(
-            "lint", query.PathPrefix, string.Join(',', checks.Order(StringComparer.Ordinal)),
+            "lint", query.PathPrefix, named, string.Join(',', checks.Order(StringComparer.Ordinal)),
             query.All ? "all" : baseline?.Commit ?? "no-baseline");
         var cursor = query.Cursor is null
             ? null
@@ -111,12 +112,24 @@ public sealed class VaultLintService(
         // note is a perfectly valid link TARGET. Excluding them from the index
         // too would turn every link into the archive into a false
         // unresolved_link — the check reporting damage that is not there.
-        var excluded = archived.ExcludedFor(query.PathPrefix);
-        var scoped = lister.CollectFilesSorted(
-            query.PathPrefix, rel => LinkGraph.IsMarkdown(rel) && !excluded.Covers(rel), ct);
+        //
+        // Named notes are the scope exactly: naming one in an archive reaches
+        // it, and nothing was skipped, so no exclusion is declared.
+        var excluded = named is null ? archived.ExcludedFor(query.PathPrefix) : ArchivedPrefixes.None;
+        var scoped = named ?? [.. lister.CollectFilesSorted(
+            query.PathPrefix, rel => LinkGraph.IsMarkdown(rel) && !excluded.Covers(rel), ct)
+            .Select(f => f.Relative)];
         var index = LinkGraph.Build(
             LinkGraph.WorkingTree(resolver, lister, reader, ct), "the link index", deadline, options.QueryTimeoutMs, ct);
-        var findings = FindingsOver(index, scoped.Select(f => f.Relative), checks, ct);
+        // Refused, never skipped: "no findings" about a misspelled path would
+        // read as a clean note.
+        var missing = named?.Where(p => !index.Contains(p)).ToList();
+        if (missing is { Count: > 0 })
+        {
+            throw new KnapperException(VaultErrorCode.NotFound,
+                $"no such note: {string.Join(", ", missing)} — nothing was linted");
+        }
+        var findings = FindingsOver(index, scoped, checks, ct);
 
         var suppressed = 0;
         if (baseline is not null)
@@ -460,6 +473,44 @@ public sealed class VaultLintService(
         int Total,
         IReadOnlyDictionary<string, int> ByCheck,
         IReadOnlyList<string> Unexamined);
+
+    /// <summary>
+    /// The named notes, normalized, de-duplicated and in THE path order —
+    /// findings come out in this order and the cursor is compared against it.
+    /// Null when the query names none.
+    /// </summary>
+    private List<string>? ResolvePaths(LintQuery query)
+    {
+        if (query.Paths is not { Count: > 0 } paths)
+            return null;
+        if (!string.IsNullOrEmpty(query.PathPrefix))
+        {
+            throw new KnapperException(VaultErrorCode.InvalidArgument,
+                "pass paths or pathPrefix, not both — paths already names exactly what is reported on");
+        }
+        if (paths.Count > options.MaxBatchItems)
+        {
+            throw new KnapperException(VaultErrorCode.InvalidArgument,
+                $"{paths.Count} paths; the cap is {options.MaxBatchItems} — split the request, or use pathPrefix");
+        }
+        var resolved = paths.Select(resolver.Resolve).ToList();
+        foreach (var vp in resolved)
+        {
+            if (Directory.Exists(vp.Absolute))
+            {
+                throw new KnapperException(VaultErrorCode.InvalidArgument,
+                    $"path is a directory: {vp.Relative} — pass it as pathPrefix");
+            }
+            if (!LinkGraph.IsMarkdown(vp.Relative))
+            {
+                throw new KnapperException(VaultErrorCode.InvalidArgument,
+                    $"not a note: {vp.Relative} — lint checks .md files, extension included");
+            }
+        }
+        return [.. resolved.Select(vp => vp.Relative)
+            .Distinct(StringComparer.Ordinal)
+            .Order(Comparer<string>.Create(QueryCursor.ComparePathUtf8))];
+    }
 
     private static HashSet<string> ResolveChecks(IReadOnlyList<string>? requested)
     {

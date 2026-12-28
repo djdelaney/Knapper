@@ -79,7 +79,17 @@ public class ToolResponseConformanceTests
             },
         });
         await Call("vault_search_frontmatter", new { field = "status" });
-        await Call("vault_lint", new { pathPrefix = "conformance" });
+        var linted = await Call("vault_lint", new { pathPrefix = "conformance" });
+        // By name: the same findings, and none for a clean note. The clean
+        // call is what proves the argument reaches the query; dropped, it
+        // would lint the whole vault and report the findings above.
+        (await Call("vault_lint", new { paths = new[] { "Notes/Daily.md" } }))
+            .GetProperty("items").GetArrayLength().ShouldBe(0);
+        var linkedFrom = linted.GetProperty("items").EnumerateArray()
+            .Select(i => i.GetProperty("path").GetString()).Distinct().ToArray();
+        linkedFrom.ShouldNotBeEmpty();
+        (await Call("vault_lint", new { paths = linkedFrom })).GetProperty("items").GetRawText()
+            .ShouldBe(linted.GetProperty("items").GetRawText());
         (await Call("vault_backlinks", new { path = "Notes/Daily.md" }))
             .GetProperty("items").GetArrayLength().ShouldBe(1);
         foreach (var mode in new[] { "matches", "files", "counts" })

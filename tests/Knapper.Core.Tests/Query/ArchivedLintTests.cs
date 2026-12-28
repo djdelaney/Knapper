@@ -63,6 +63,16 @@ public sealed class ArchivedLintTests : IDisposable
         result.ExcludedPrefixes.ShouldBeEmpty();
     }
 
+    [Fact]
+    public void Naming_an_archived_note_reports_on_it_and_declares_no_skip()
+    {
+        var result = _lint.Lint(new LintQuery { Paths = ["Notes/Live.md", "Archive/Old.md"] });
+
+        result.Items.Select(f => (f.Path, f.Subject))
+            .ShouldBe([("Archive/Old.md", "AlsoNowhere"), ("Notes/Live.md", "Nowhere")]);
+        result.ExcludedPrefixes.ShouldBeEmpty();
+    }
+
     public void Dispose()
     {
         _generation.Dispose();

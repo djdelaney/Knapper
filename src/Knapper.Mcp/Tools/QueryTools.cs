@@ -201,14 +201,17 @@ public sealed class VaultLintTool(VaultLintService lint, ToolSupport support)
         "'table_needs_blank_line' (no blank line above a table's header row, so the paragraph or bullet above " +
         "absorbs it and it renders as literal text; the fix is one blank line at the table's indent. A table under " +
         "a heading or in a code block is fine). " +
-        "Scope: pathPrefix limits which files are REPORTED on; the link index is always whole-vault, because a " +
-        "link inside the scope can point anywhere. Embeds (![[...]]) are not checked. " +
+        "Scope: pathPrefix or paths limits what is REPORTED on; the link index is always whole-vault, since a " +
+        "link can point anywhere. Embeds (![[...]]) are not checked. " +
         "Responses wear the completeness envelope; unexaminedFiles lists unreadable notes — valid link TARGETS " +
         "with unknown headings, so anchor findings into them are withheld, and 'no findings' is exhaustive only " +
         "once that list is empty. line/column locate a finding but are not its identity." +
         VaultConventions.ArchivedScope)]
     public LintResult Lint(
         [Description("Directory whose files are reported on (vault-relative); omit for the whole vault")] string? pathPrefix = null,
+        [Description("Notes to report on, by vault-relative path with extension, e.g. the ones you just wrote; not " +
+            "combinable with pathPrefix. A missing note is [NotFound]; an unreadable one is NOT linted and is named in unexaminedFiles. " +
+            "An empty list means the whole vault")] string[]? paths = null,
         [Description("Checks to run, e.g. [\"broken_anchor\"]; omit to run them all")] string[]? checks = null,
         [Description("true: also report findings the accepted baseline already holds (the standing backlog)")] bool all = false,
         [Description("Page size (server-capped)")] int? maxResults = null,
@@ -217,6 +220,7 @@ public sealed class VaultLintTool(VaultLintService lint, ToolSupport support)
         support.Run("vault_lint", () => lint.Lint(new LintQuery
         {
             PathPrefix = pathPrefix,
+            Paths = paths,
             Checks = checks,
             MaxResults = maxResults,
             Cursor = cursor,

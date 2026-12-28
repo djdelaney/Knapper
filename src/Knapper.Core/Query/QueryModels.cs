@@ -356,6 +356,11 @@ public sealed record LintQuery
     /// anywhere, so a scoped index would manufacture unresolved findings.
     /// </summary>
     public string? PathPrefix { get; init; }
+    /// <summary>
+    /// The notes to REPORT on, by path, instead of a directory; null or empty
+    /// means <see cref="PathPrefix"/> decides. The index stays whole-vault.
+    /// </summary>
+    public IReadOnlyList<string>? Paths { get; init; }
     /// <summary>Check names to run; null or empty runs them all.</summary>
     public IReadOnlyList<string>? Checks { get; init; }
     public int? MaxResults { get; init; }
