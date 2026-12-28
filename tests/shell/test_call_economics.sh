@@ -229,6 +229,32 @@ printf '%s' "$ALL" | grep -q 'calls 9 ' \
 printf '%s' "$ALL" | grep -q 'verify-probe calls excluded' \
     && fail "--all-clients still reported an exclusion"
 
+# ---- 7b. response sizes: percentiles, the over-threshold count, gaps -----
+# The fixture above predates the field, so the block must not appear at all —
+# a table of zeros would read as "every response was empty".
+printf '%s' "$OUT" | grep -q 'RESPONSE SIZE' \
+    && fail "a window with no recorded sizes printed a size table"
+# Ten sizes out of order, so an unsorted or string-compared percentile is
+# wrong: p50 = 5th smallest = 1000, p90 = 9th = 60000, max 120000, and 2 over
+# 50000 (exactly 50000 is not over). One failed call has a null size, and a
+# service-token call must not reach the table.
+cp "$TMPROOT/fixture.json" "$TMPROOT/fixture-saved.json"
+: > "$TMPROOT/fixture.json"
+ts=1000
+for c in 60000 100 50000 900 20 120000 7000 300 1000 9000 null probe; do
+    ts=$((ts + 30)); who=owner@example.com; outcome=ok
+    [ "$c" = null ] && outcome=NotFound
+    [ "$c" = probe ] && { c=999999; who=00000000.access; }
+    printf '{"__REALTIME_TIMESTAMP":"%s000000","MESSAGE":"{\\"Category\\":\\"Knapper.Mcp.Tools.ToolSupport\\",\\"State\\":{\\"Tool\\":\\"vault_read\\",\\"Outcome\\":\\"%s\\",\\"ElapsedMs\\":\\"1\\",\\"ResponseChars\\":%s,\\"Client\\":\\"%s\\"}}"}\n' \
+        "$ts" "$outcome" "$c" "$who" >> "$TMPROOT/fixture.json"
+done
+SIZES=$(sh "$SCRIPT" 7 --audit "$TMPROOT/audit.jsonl" 2>&1)
+printf '%s\n' "$SIZES" | grep -Eq '^  vault_read +10 +1000 +60000 +120000 +2$' \
+    || fail "size row wrong: $(printf '%s\n' "$SIZES" | grep -A3 'RESPONSE SIZE' || echo missing)"
+printf '%s' "$SIZES" | grep -q 'no size recorded for 1 calls' \
+    || fail "the call without a size was not reported"
+mv "$TMPROOT/fixture-saved.json" "$TMPROOT/fixture.json"
+
 # ---- 8. an empty window says so rather than dividing by zero ------------
 : > "$TMPROOT/fixture.json"
 EMPTY=$(sh "$SCRIPT" 7 --audit "$TMPROOT/audit.jsonl" 2>&1)

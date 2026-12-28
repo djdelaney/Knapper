@@ -448,7 +448,7 @@ Directory.Build.props <Version>          the one carrier
 - **Response budget** — [proposals/response-budget.md](proposals/response-budget.md)
   (2026-09-29). Clients refuse results that are too large while the journal logs
   them `ok`: 48 such refusals in six weeks of transcripts. Phased cheapest first:
-  log each response's size, stop `\uXXXX`-escaping the text block, lower
+  log each response's size (BUILT 2026-12-28, `ResponseChars`), stop `\uXXXX`-escaping the text block, lower
   `MaxOutputBytes`, defer over-budget `vault_batch_read` items. Whether an
   over-budget whole-file `vault_read` should refuse or return a range waits on
   the measurement; the partial-read option carries a copy-then-delete data-loss

@@ -527,6 +527,8 @@ journalctl -u knapper --since -1h -p warning     # warnings and worse
 journalctl -t knapper --boot=-1                  # the boot before this one
 ```
 
-A tool call logs `Tool`, `Outcome`, `ElapsedMs` and `Client`; the ASP.NET
+A tool call logs `Tool`, `Outcome`, `ElapsedMs`, `ResponseChars`, `Client` and
+`ClientApp`. `ResponseChars` is the length of the text block the client
+received, never its content, and is null for a failed call. The ASP.NET
 trace identifier rides in a log scope and also appears in the audit entry,
 which is what lets one request be followed across both.

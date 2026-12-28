@@ -111,6 +111,53 @@ public class ClientAppLoggingTests
         capture.Entries.ShouldHaveSingleItem()["ClientApp"].ShouldBe("no-session");
     }
 
+    [Fact]
+    public async Task A_tool_call_is_logged_with_the_size_of_the_text_block_the_client_received()
+    {
+        var capture = new CapturingLoggerProvider();
+        using var factory = new KnapperMcpFactory(null);
+        // Accents and quotes: the SDK escapes them, so the block is longer
+        // than the note. Logging the note's length would pass on plain ASCII.
+        factory.Seed("Notes/Accents.md", "caf\u00e9 \"quoted\" & <tagged>\n");
+        using var configured = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<ILoggerProvider>(capture)));
+
+        var session = await RawMcp.OpenAsync(configured.CreateClient());
+        var received = new List<string>();
+        foreach (var path in new[] { "Notes/Daily.md", "Notes/Accents.md" })
+        {
+            var result = await session.CallToolAsync("vault_read", new { path });
+            received.Add(result.GetProperty("content")[0].GetProperty("text").GetString()!);
+        }
+
+        // The key is the contract: ops/call-economics.sh reads
+        // $m.State.ResponseChars out of the journal.
+        capture.Entries.Select(e => e["ResponseChars"])
+            .ShouldBe(received.Select(text => text.Length.ToString()));
+        capture.Entries.SelectMany(e => e.Values).ShouldNotContain(v => v != null && v.Contains("quoted"));
+    }
+
+    [Fact]
+    public async Task A_refused_call_is_logged_exactly_once()
+    {
+        // The line is written by the filter, so a body that throws must not
+        // take its own log line down with it.
+        var capture = new CapturingLoggerProvider();
+        using var factory = new KnapperMcpFactory(null);
+        using var configured = factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddSingleton<ILoggerProvider>(capture)));
+
+        var session = await RawMcp.OpenAsync(configured.CreateClient());
+        await session.CallToolAsync("vault_read", new { path = "Notes/Missing.md" });
+
+        var call = capture.Entries.ShouldHaveSingleItem();
+        call["Outcome"].ShouldBe("NotFound");
+        // Unknown, not zero: the SDK writes the error text outside the filter.
+        call["ResponseChars"].ShouldBeNull();
+    }
+
     private static ModelContextProtocol.Protocol.Implementation? Reporting(string? name) =>
         name is null ? null : new ModelContextProtocol.Protocol.Implementation { Name = name, Version = "1" };
 }

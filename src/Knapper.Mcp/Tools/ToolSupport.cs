@@ -101,9 +101,19 @@ public sealed class ToolSupport(
     {
         if (!mcpOptions.Value.LogToolCalls)
             return;
-        logger.LogInformation("tool {Tool} → {Outcome} in {ElapsedMs}ms (client {Client} app {ClientApp})",
-            tool, outcome, Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds.ToString("F0"),
-            Caller().Client, CallingApp());
+        // Everything but the size is captured NOW: ElapsedMs stays the server's
+        // own work, comparable with lines logged before the size existed.
+        var elapsed = Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds.ToString("F0");
+        var client = Caller().Client;
+        var app = CallingApp();
+        void Write(int? responseChars) => logger.LogInformation(
+            "tool {Tool} → {Outcome} in {ElapsedMs}ms, {ResponseChars} chars (client {Client} app {ClientApp})",
+            tool, outcome, elapsed, responseChars, client, app);
+
+        if (PendingCallLog.Current is { } pending)
+            pending.Write = Write;
+        else
+            Write(null);
     }
 
     /// <summary>

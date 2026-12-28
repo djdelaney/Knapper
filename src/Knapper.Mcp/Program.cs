@@ -240,7 +240,9 @@ builder.Services
         // no-session from no-client-info.
         Knapper.Mcp.Tools.CallingClient.Name =
             Knapper.Mcp.Tools.ToolSupport.ClientApp(context.Server);
-        return next(context, ct);
+        // Also the one seam that sees the serialized response, so the call's
+        // log line is written from here with its size (PendingCallLog).
+        return Knapper.Mcp.Tools.PendingCallLog.Around(() => next(context, ct));
     }));
 
 // The write tools' convention clauses come from Conventions:* (see

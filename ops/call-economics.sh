@@ -12,8 +12,9 @@
 # 2026-09-29): Claude Code and Cowork keep local JSONL transcripts, and a
 # claude.ai data export carries every tool_use input and tool_result body
 # for web, desktop and mobile chat, though only on manual request. Mining
-# sees what this cannot — arguments, payload sizes, and failures that
-# happen in the client and never reach the server (docs/call-economics.md).
+# sees what this cannot — arguments, and failures that happen in the client
+# and never reach the server (docs/call-economics.md). RESPONSE SIZE below is
+# the server-side hint at one of those: a result big enough to be refused.
 #
 # WHY THIS EXISTS. Measured 2026-08-24: server-side work averages 12.2ms while
 # the client-observed round trip is ~2.9-3.6s, so >99% of "the vault feels
@@ -122,6 +123,11 @@ audit_counts() {
         END { printf "%d %d %d\n", calls["batch"]+0, files["batch"]+0, files["single"]+0 }'
 }
 
+# Just under the smallest result a client was seen to refuse (~52K characters,
+# docs/proposals/response-budget.md). A counting line for this report, not a
+# limit the server enforces: the client's own cap is undocumented and moves.
+BIG_RESPONSE=50000
+
 set -- $(audit_counts)
 A_BATCH_CALLS=$1
 A_BATCH_FILES=$2
@@ -131,8 +137,9 @@ journalctl -u knapper --since "${DAYS} days ago" -o json \
 | jq -r '(.MESSAGE|fromjson?) as $m
     | select($m.Category=="Knapper.Mcp.Tools.ToolSupport" and $m.State.Outcome!=null)
     | [(.__REALTIME_TIMESTAMP|tonumber/1000000), $m.State.Tool, $m.State.ElapsedMs,
-       $m.State.Outcome, $m.State.Client, ($m.State.ClientApp // "unrecorded")] | @tsv' \
-| awk -F'\t' -v days="$DAYS" -v allc="$ALL_CLIENTS" -v showids="$SHOW_IDENTITIES" \
+       $m.State.Outcome, $m.State.Client, ($m.State.ClientApp // "unrecorded"),
+       ($m.State.ResponseChars // "")] | @tsv' \
+| awk -F'\t' -v days="$DAYS" -v allc="$ALL_CLIENTS" -v BIG="$BIG_RESPONSE" -v showids="$SHOW_IDENTITIES" \
       -v abcalls="$A_BATCH_CALLS" -v abfiles="$A_BATCH_FILES" -v asfiles="$A_SINGLE_FILES" '
 # Client identities are MASKED in the report. This block exists so an operator
 # can see which clients were counted and which were excluded, and a prefix
@@ -162,6 +169,21 @@ function closerun() {
     if (runlen > 1) { chained[runtool] += runlen; excess[runtool] += runlen - 1 }
     if (runlen > longest[runtool]) longest[runtool] = runlen
 }
+# Nearest-rank percentile over the k-th tool sizes, already sorted.
+function pct(k, p,   i) {
+    i = int(p * sized[k]); if (i < p * sized[k]) i++
+    return size[k, i < 1 ? 1 : i]
+}
+# Shell sort: mawk (the Debian default) has no asort.
+function sortsizes(k,   gap, i, j, t, m) {
+    m = sized[k]
+    for (gap = int(m/2); gap > 0; gap = int(gap/2))
+        for (i = gap + 1; i <= m; i++) {
+            t = size[k, i]
+            for (j = i; j > gap && size[k, j-gap] > t; j -= gap) size[k, j] = size[k, j-gap]
+            size[k, j] = t
+        }
+}
 {
     allcalls++; clients[$5]++
     # The probe identity is a service token (Access common_name / sub), never
@@ -172,6 +194,8 @@ function closerun() {
 
     n++; tool[$2]++; out[$4]++; ms += $3; if ($3+0 > mx) mx = $3+0
     apps[$6]++
+    if ($7 == "") unsized++
+    else { nsized++; size[$2, ++sized[$2]] = $7+0; if ($7+0 > BIG) over[$2]++ }
     d = 20
     if (n > 1) {
         d = $1 - prev
@@ -285,6 +309,23 @@ END {
                seqsum/60, seq, seqsum/seq
     printf "  server work in window   %5.1f s    (%.2f%% of the above)\n", \
            ms/1000, (seqsum > 0 ? 100*(ms/1000)/seqsum : 0)
+
+    # A client that refuses an oversized result still leaves "ok" here, so
+    # this is the only server-side sign of it. Calls with no size are counted
+    # rather than dropped: a window straddling the deploy that added the field
+    # is mostly those, and its percentiles describe only the rest.
+    if (nsized > 0) {
+        print  ""
+        print  "-- RESPONSE SIZE (characters in the text block) --"
+        printf "  %-26s %5s %8s %8s %8s %6s\n", "", "calls", "p50", "p90", "max", ">" BIG/1000 "K"
+        for (k in sized) {
+            sortsizes(k)
+            printf "  %-26s %5d %8d %8d %8d %6d\n", \
+                   k, sized[k], pct(k, 0.5), pct(k, 0.9), size[k, sized[k]], over[k]
+        }
+        if (unsized)
+            printf "  no size recorded for %d calls (failed, or logged before the field existed)\n", unsized
+    }
 
     print  ""
     print  "-- TOOLS --"
