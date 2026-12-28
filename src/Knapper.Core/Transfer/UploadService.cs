@@ -316,13 +316,15 @@ public sealed class UploadService
         {
             // The committer's own rule, before any temp file exists: one
             // credential-shaped string here would refuse EVERY vault commit
-            // until a human edits it (§4.3).
+            // until a human edits it (§4.3). The mutation service refuses the
+            // same content itself; scanning here first is what gives the
+            // refusal its own `upload_commit` audit line.
             var findings = SecretScanPolicy.Scan(binding.Path, bytes);
             if (findings.Count > 0)
             {
                 code = nameof(VaultErrorCode.SecretDetected);
                 message = "credential-shaped content in the payload — it would block every vault commit, so it was " +
-                          "not written: " + string.Join("; ", findings.Take(5).Select(f => $"line {f.Line} {f.Kind} ({f.Masked})"));
+                          "not written: " + SecretScanPolicy.Describe(findings);
                 TryAudit(Entry(CommitOp, binding.Path, code, ctx, principal) with { GrantId = grant.UploadId });
             }
             else

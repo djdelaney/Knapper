@@ -26,7 +26,7 @@ public sealed class GitCommitJob(VaultPathResolver resolver, VaultLockManager lo
 
     public sealed record CommitOutcome(bool Committed, string? CommitSha, string Message);
 
-    /// <summary>The attachment cap, now owned by <see cref="SecretScanPolicy"/> (shared with the upload pre-scan).</summary>
+    /// <summary>The attachment cap, now owned by <see cref="SecretScanPolicy"/> (shared with the scan before every content write).</summary>
     public const long MaxScanBlobBytes = SecretScanPolicy.MaxScanBytes;
 
     /// <summary>
@@ -289,7 +289,7 @@ public sealed class GitCommitJob(VaultPathResolver resolver, VaultLockManager lo
                 // blobs are skipped per MaxScanBlobBytes, never materialized.
                 var size = long.Parse(Run("cat-file", "-s", newBlobSha).Trim());
                 // Coverage and decoding are SecretScanPolicy's, never decided
-                // here: the upload commit's pre-landing scan uses the same
+                // here: the scan before every content write uses the same
                 // two calls, and a disagreement admits a file that then
                 // refuses every commit (transfer-grants §4.3).
                 if (!SecretScanPolicy.ShouldScan(path, size))

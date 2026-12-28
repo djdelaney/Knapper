@@ -148,9 +148,10 @@ public enum VaultErrorCode
     UploadTransferFailed,
 
     /// <summary>
-    /// The payload carries a credential-shaped string the git committer would
-    /// refuse — one such file stops every vault commit. TERMINAL for the
-    /// grant; the message carries the scanner's MASKED finding, never the
+    /// The file a write or an upload commit would land carries a
+    /// credential-shaped string the git committer would refuse — one such file
+    /// stops every vault commit. TERMINAL for the content (and for an upload's
+    /// grant); the message carries the scanner's MASKED finding, never the
     /// matched text.
     /// </summary>
     SecretDetected,

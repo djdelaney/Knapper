@@ -739,17 +739,17 @@ they have. They stay here for the reasoning and for what is left.
 Consolidated from five review rounds so they are decided once, here — not
 re-litigated per review.
 
-- **A pre-landing secret scan for the TEXT write tools** — open, Dan's
-  call. Uploads run `SecretScanPolicy.Scan` before any byte lands, because
-  one credential-shaped string in a staged file refuses every vault commit
-  until a human edits it, and an upload makes that a one-liner. The text
-  tools (`vault_create`, `vault_edit`, `vault_append`, `vault_batch`) can
-  land the same string and do not scan; they have since before uploads, so
-  transfer grants deliberately left them out of scope
-  ([proposals/transfer-grants.md](proposals/transfer-grants.md) §4.3).
-  Adding it means calling the SAME policy from `VaultMutationService` before
-  the temp file, typed `SecretDetected`, never a second rule. Re-opens on a
-  commit wedge traced to a text write.
+- **A pre-landing secret scan for the TEXT write tools** — CLOSED 2026-12-28
+  (Dan): built. Every content write runs `SecretScanPolicy.Scan` inside
+  `VaultMutationService` and refuses a match `SecretDetected`; it is the
+  committer's rule, never a second one. Two consequences were accepted. The
+  whole resulting file is judged, so a note that already holds a match can
+  only be edited by removing it; judging just the added text would let an
+  unrelated edit stage the note and stop every commit. And a false positive
+  refuses the write, where before it refused the commits: fix the pattern in
+  `SecretScanner`, never add a bypass argument (an agent would use it).
+  Moves are not scanned, unless a rename makes a file over the scan cap one
+  the committer reads. Re-opens on a commit wedge traced to an agent's write.
 
 - **Git remote for the vault repo** — Dan's call, blocked on the
   credential sweep closing (brief §10). Until then the repo is local-only;

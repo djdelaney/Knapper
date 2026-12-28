@@ -91,7 +91,7 @@ Core/
     GitCommitJob.cs        the vault's only committer (vault-wide lock, staged secret scan)
     GitTreeReader.cs       read-only committed trees for lint's baseline (rev-parse, ls-tree, one cat-file --batch)
     SecretScanner.cs       credential-shaped-content tripwire
-    SecretScanPolicy.cs    WHICH bytes are scanned and HOW they decode — shared by the committer and the upload commit
+    SecretScanPolicy.cs    WHICH bytes are scanned and HOW they decode — shared by the committer, every content write and the upload commit
   Transfer/
     TransferConfiguration.cs  the ONE validator (startup + doctor): half-enabled refusals, origin, limits
     TransferBudget.cs         one byte budget + record cap for both directions

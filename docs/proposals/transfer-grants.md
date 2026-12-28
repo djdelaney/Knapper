@@ -303,7 +303,8 @@ vault_upload_commit(uploadIds: [string])
   strictly the better failure. The pre-existing path (`vault_create` with a
   secret in the text) has the same consequence and is out of scope here;
   whether the text tools should get the same pre-landing scan is a question
-  for `docs/extending.md`'s open decisions, not this proposal.
+  for `docs/extending.md`'s open decisions, not this proposal. (Decided and
+  built 2026-12-28: they do.)
 - **The receipt is the ordinary mutation receipt plus the upload ID.** Its
   new hash must equal the source hash bound into the grant. That proves
   transfer fidelity, not that the content is correct.
