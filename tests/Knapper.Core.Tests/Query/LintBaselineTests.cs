@@ -85,6 +85,17 @@ public sealed class LintBaselineTests : IDisposable
     }
 
     [Fact]
+    public void Named_notes_are_diffed_against_the_baseline_like_any_other_scope()
+    {
+        CommitAndAccept();
+        _v.Write("Other/Elsewhere.md", "[[Also Missing]]\n[[Just Written]]\n");
+
+        var r = Service().Lint(new LintQuery { Paths = ["Other/Elsewhere.md"] });
+        Subjects(r).ShouldBe(["unresolved_link:Other/Elsewhere.md:Just Written"]);
+        r.SuppressedByBaseline.ShouldBe(1, "only the named note's backlog counts");
+    }
+
+    [Fact]
     public void Only_what_changed_since_the_baseline_is_reported_including_uncommitted_edits()
     {
         CommitAndAccept();

@@ -502,10 +502,10 @@ they have. They stay here for the reasoning and for what is left.
 - **Vault lint, the remaining slices.** `vault_lint` SHIPPED in 0.6.0 with
   the four link-graph checks (`VaultLintService` + `WikiLink`); what is still
   unbuilt is the rest of
-  [proposals/vault-lint.md](proposals/vault-lint.md): a `paths` argument (the
-  agent case is "lint the three notes I just wrote", which a directory prefix
-  cannot express), `knapper lint` reporting + the monitor timer, and the
-  opt-in heuristic and assertion tiers. The §5 git BASELINE is BUILT
+  [proposals/vault-lint.md](proposals/vault-lint.md): `knapper lint`
+  reporting + the monitor timer, and the opt-in heuristic and assertion
+  tiers. The `paths` argument is BUILT (2026-12-28), for the agent case "lint
+  the three notes I just wrote", which a directory prefix cannot express. The §5 git BASELINE is BUILT
   (2026-09-27; `Lint:BaselinePath`, `knapper lint --accept`,
   `LintBaselineTests`) — which was the gate on the timer, since a monitor that
   fires on a backlog forever is dead while still running. Built as specified,

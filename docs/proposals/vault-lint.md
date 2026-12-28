@@ -2,9 +2,9 @@
 
 **Status: partly built. Written 2026-08-24.** `vault_lint` (the tier-1 link
 checks) shipped in 0.6.0, the §5 baseline was built 2026-09-27, and the link
-graph became its own query, `vault_backlinks`, on 2026-12-28. Still a proposal:
-`knapper lint` reporting and its timer, a `paths` argument, tier 1's non-link
-checks, and tiers 2 and 3. For what Knapper does today, read
+graph became its own query, `vault_backlinks`, on 2026-12-28, the same day
+`paths` (lint named notes) was added. Still a proposal: `knapper lint`
+reporting and its timer, tier 1's non-link checks, and tiers 2 and 3. For what Knapper does today, read
 [architecture.md](../architecture.md) and [usage.md](../usage.md). This
 document exists so the shape is decided before anyone touches
 `ToolSurface.All`, because a tool name is a locked contract from the moment

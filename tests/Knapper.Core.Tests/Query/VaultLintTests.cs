@@ -1,4 +1,7 @@
+using Knapper.Core.Generation;
+using Knapper.Core.Options;
 using Knapper.Core.Query;
+using Knapper.Core.Vault;
 
 namespace Knapper.Core.Tests.Query;
 
@@ -307,5 +310,106 @@ public sealed class VaultLintTests : IClassFixture<LintFixtureVault>
         result.Truncated.ShouldBeFalse();
         result.TotalMatches.ShouldBe(0);
         result.UnexaminedFiles.ShouldBe(["legacy.md"]); // whole-vault index, whole-vault honesty
+    }
+
+    // ---- named notes -----------------------------------------------------
+
+    [Fact]
+    public void Named_notes_report_exactly_what_a_whole_vault_run_says_about_them()
+    {
+        // Links out of the named notes still resolve against the whole vault.
+        string[] names = ["Notes/Hub.md", "Collision/Both.md", "Garage/Nearest.md"];
+        var expected = _vault.Lint.Lint(new LintQuery()).Items.Where(f => names.Contains(f.Path)).ToList();
+        expected.Select(f => f.Path).Distinct().Count().ShouldBe(2, "Nearest.md is clean");
+
+        // Unsorted, repeated and unnormalized on purpose.
+        var result = _vault.Lint.Lint(new LintQuery { Paths = [.. names, "./Notes//Hub.md"] });
+        result.Items.ShouldBe(expected);
+        result.TotalMatches.ShouldBe(expected.Count);
+        result.Truncated.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Named_notes_paginate_without_omission_and_bind_the_cursor()
+    {
+        var query = new LintQuery { Paths = ["Notes/Hub.md", "Collision/Both.md"] };
+        var whole = _vault.Lint.Lint(query).Items;
+        var first = _vault.Lint.Lint(query with { MaxResults = 1 });
+        var paged = first.Items.ToList();
+        // The same notes in another order are the same query.
+        var reordered = query with { Paths = ["Collision/Both.md", "Notes/Hub.md"], MaxResults = 1 };
+        for (var cursor = first.NextCursor; cursor is not null;)
+        {
+            var page = _vault.Lint.Lint(reordered with { Cursor = cursor });
+            paged.AddRange(page.Items);
+            cursor = page.NextCursor;
+        }
+        paged.ShouldBe(whole);
+
+        foreach (var other in (LintQuery[])[query with { Paths = ["Notes/Hub.md"] }, new LintQuery()])
+        {
+            Should.Throw<KnapperException>(() => _vault.Lint.Lint(other with { Cursor = first.NextCursor }))
+                .Code.ShouldBe(VaultErrorCode.InvalidCursor);
+        }
+    }
+
+    [Fact]
+    public void Named_notes_come_out_in_utf8_order_so_paging_drops_none()
+    {
+        // UTF-16 order puts the emoji first, UTF-8 order last.
+        using var dir = new TempDir();
+        string[] names = ["\U0001F600.md", "\uFF01.md"];
+        foreach (var name in names)
+            dir.File(name, "[[Missing]]\n");
+        using var generation = new VaultGenerationCounter();
+        var resolver = new VaultPathResolver(dir.Path);
+        var options = new VaultOptions { RootPath = resolver.Root };
+        var lint = new VaultLintService(resolver,
+            new VaultFileLister(resolver, generation, options, ArchivedPrefixes.None),
+            new VaultReadService(resolver, options, generation), generation, options, ArchivedPrefixes.None);
+
+        var first = lint.Lint(new LintQuery { Paths = names, MaxResults = 1 });
+        first.Items.ShouldHaveSingleItem().Path.ShouldBe(names[1]);
+        var second = lint.Lint(new LintQuery { Paths = names, MaxResults = 1, Cursor = first.NextCursor });
+        second.Items.ShouldHaveSingleItem().Path.ShouldBe(names[0]);
+        second.Truncated.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("Notes/Hbu.md", VaultErrorCode.NotFound)]
+    [InlineData("notes/hub.md", VaultErrorCode.NotFound)]
+    [InlineData("Notes", VaultErrorCode.InvalidArgument)]
+    [InlineData("scripts/nightly-backup.sh", VaultErrorCode.InvalidArgument)]
+    [InlineData("Notes/Hub", VaultErrorCode.InvalidArgument)]
+    [InlineData("../outside.md", VaultErrorCode.InvalidPath)]
+    [InlineData("", VaultErrorCode.InvalidPath)]
+    public void A_path_that_names_no_note_is_refused_never_reported_clean(string path, VaultErrorCode code)
+    {
+        var e = Should.Throw<KnapperException>(() =>
+            _vault.Lint.Lint(new LintQuery { Paths = ["Garage/Nearest.md", path] }));
+        e.Code.ShouldBe(code);
+    }
+
+    [Fact]
+    public void Paths_and_a_prefix_together_or_too_many_paths_are_refused()
+    {
+        Should.Throw<KnapperException>(() =>
+            _vault.Lint.Lint(new LintQuery { Paths = ["Notes/Hub.md"], PathPrefix = "Garage" }))
+            .Code.ShouldBe(VaultErrorCode.InvalidArgument);
+        Should.Throw<KnapperException>(() =>
+            _vault.Lint.Lint(new LintQuery { Paths = [.. Enumerable.Repeat("Notes/Hub.md", 51)] }))
+            .Code.ShouldBe(VaultErrorCode.InvalidArgument);
+    }
+
+    [Fact]
+    public void An_empty_path_list_means_the_argument_was_omitted() =>
+        _vault.Lint.Lint(new LintQuery { Paths = [] }).Items.ShouldBe(_vault.Lint.Lint(new LintQuery()).Items);
+
+    [Fact]
+    public void A_named_note_that_cannot_be_read_is_listed_as_unexamined()
+    {
+        var result = _vault.Lint.Lint(new LintQuery { Paths = ["legacy.md"] });
+        result.Items.ShouldBeEmpty();
+        result.UnexaminedFiles.ShouldContain("legacy.md");
     }
 }

@@ -204,6 +204,7 @@ public sealed class WireMutationContractTests : IAsyncLifetime
             ("vault_search", new() { ["pattern"] = "base", ["pathPrefixes"] = new object?[] { null } }),
             ("vault_files", new() { ["extensions"] = new object?[] { null } }),
             ("vault_lint", new() { ["checks"] = new object?[] { null } }),
+            ("vault_lint", new() { ["paths"] = new object?[] { null } }),
         };
         foreach (var (tool, args) in calls)
         {

@@ -31,7 +31,7 @@ public sealed class VaultOptions
     /// <summary>Whole-file read cap. Beyond it reads fail TooLarge — explicitly, never truncated.</summary>
     public int MaxReadBytes { get; set; } = 4_000_000;
 
-    /// <summary>Max paths per vault_batch_read request.</summary>
+    /// <summary>Max items per vault_batch_read or vault_batch request, and max vault_lint paths.</summary>
     public int MaxBatchItems { get; set; } = 50;
 
     /// <summary>How long a mutation waits for its advisory locks before failing LockTimeout.</summary>
