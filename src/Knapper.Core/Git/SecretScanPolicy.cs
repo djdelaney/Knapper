@@ -6,10 +6,11 @@ namespace Knapper.Core.Git;
 /// <summary>
 /// WHICH bytes the secret scan reads, and HOW it reads them — the ONE
 /// definition, shared by the committer (<see cref="GitCommitJob"/>, over
-/// staged blobs) and the upload commit's pre-landing scan
-/// (docs/proposals/transfer-grants.md §4.3, over a payload before it lands).
+/// staged blobs), every content write in <c>VaultMutationService</c> (over the
+/// bytes it is about to land) and the upload commit's own earlier scan
+/// (docs/proposals/transfer-grants.md §4.3, over the payload).
 ///
-/// The two must agree exactly, and the direction that matters is the
+/// They must all agree exactly, and the direction that matters is the
 /// committer's: one credential-shaped string in a staged file refuses EVERY
 /// vault commit until a human edits it, and the commit job retries each
 /// tick. A pre-landing rule narrower than the committer's admits precisely
@@ -89,4 +90,8 @@ public static class SecretScanPolicy
     /// </summary>
     public static IReadOnlyList<SecretScanner.Finding> Scan(string path, byte[] bytes) =>
         ShouldScan(path, bytes.LongLength) ? SecretScanner.Scan(path, Decode(bytes)) : [];
+
+    /// <summary>The first few findings for a refusal message: line, kind and the MASKED match only.</summary>
+    public static string Describe(IReadOnlyList<SecretScanner.Finding> findings) =>
+        string.Join("; ", findings.Take(5).Select(f => $"line {f.Line} {f.Kind} ({f.Masked})"));
 }

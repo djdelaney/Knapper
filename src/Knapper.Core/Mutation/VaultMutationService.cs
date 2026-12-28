@@ -1,5 +1,6 @@
 using System.Text;
 using Knapper.Core.Generation;
+using Knapper.Core.Git;
 using Knapper.Core.Interop;
 using Knapper.Core.Locking;
 using Knapper.Core.Options;
@@ -90,6 +91,32 @@ public sealed class VaultMutationService(
             $"{syncOptions.MaxFileBytes} (Sync__MaxFileBytes). The write is refused: it would " +
             "verify on disk and commit to git while never reaching any device. Split the note, " +
             "or raise the limit if your Sync plan actually allows more.");
+    }
+
+    /// <summary>
+    /// Refuse a write the git committer would then refuse to commit: one
+    /// credential-shaped string in a staged file stops EVERY vault commit
+    /// until a human edits it. The rule is <see cref="SecretScanPolicy.Scan"/>,
+    /// the committer's own — never a second one here.
+    ///
+    /// Judged on the POST-TRANSFORM bytes, like <see cref="RequireSyncable"/>
+    /// and at the same call sites, because the committer scans the whole
+    /// staged blob: an edit nowhere near an old match still stages it, and a
+    /// secret can be completed by joining an append to the line before it. So
+    /// a note that already holds a match accepts only a write that leaves
+    /// none — which is how one gets cleaned up.
+    /// </summary>
+    private static void RequireNoSecrets(VaultPath vp, byte[] after)
+    {
+        var findings = SecretScanPolicy.Scan(vp.Relative, after);
+        if (findings.Count == 0)
+            return;
+        throw new KnapperException(VaultErrorCode.SecretDetected,
+            $"{vp.Relative} would contain credential-shaped text, which would block every vault commit — " +
+            $"nothing was written: {SecretScanPolicy.Describe(findings)}. Line numbers are in the file as it " +
+            "would have been written. If this write adds it, leave the value out and record where the " +
+            "credential lives instead. If the note already held it, or it is not a real credential, tell the " +
+            "user; never split or disguise the text to get past this check.");
     }
 
     /// <summary>
@@ -234,6 +261,7 @@ public sealed class VaultMutationService(
         {
             AssertGates([vp]);
             RequireSyncable(vp, written);
+            RequireNoSecrets(vp, written);
             using (locks.AcquirePathLock(vp, LockTimeout))
             {
                 AssertGates([vp]); // again with the lock held — see AssertGates
@@ -355,6 +383,15 @@ public sealed class VaultMutationService(
                 // rename(2) because unlink(2) would destroy whatever is
                 // there now rather than what was checked. See
                 // LinkPublishCapture.
+                // A move carries no new content, so it is not scanned — except
+                // when the new NAME brings the bytes into the committer's
+                // view: above the scan cap only text extensions are read, and
+                // a large blob.bin renamed blob.md would stop every commit.
+                if (SecretScanPolicy.ShouldScan(destination.Relative, data.LongLength)
+                    && !SecretScanPolicy.ShouldScan(source.Relative, data.LongLength))
+                {
+                    RequireNoSecrets(destination, data);
+                }
                 RequireAuditIntent("move", source.Relative, ctx);
                 LinkPublishCapture(source, destination.Absolute, data, "move");
 
@@ -503,9 +540,11 @@ public sealed class VaultMutationService(
                         BatchItemKind.Create => PlanCreate(vp, item),
                         _ => throw new KnapperException(VaultErrorCode.InvalidArgument, $"unknown batch kind {item.Kind}"),
                     };
-                    // In the VALIDATE phase, so an oversized item fails the
-                    // whole batch untouched rather than aborting it halfway.
+                    // In the VALIDATE phase, so an oversized item or one
+                    // carrying a secret fails the whole batch untouched
+                    // rather than aborting it halfway.
                     RequireSyncable(plan.Item1, plan.Item3);
+                    RequireNoSecrets(plan.Item1, plan.Item3);
                     plans.Add(plan);
                 }
                 catch (Exception e) when (e is KnapperException or IOException or UnauthorizedAccessException)
@@ -667,6 +706,7 @@ public sealed class VaultMutationService(
                 AssertGates([vp]); // again with the lock held — see AssertGates
                 var (before, after) = transform(vp);
                 RequireSyncable(vp, after);
+                RequireNoSecrets(vp, after);
                 var beforeSha = VaultHash.Sha256Hex(before);
                 RequireAuditIntent(op, vp.Relative, ctx);
                 // Containment on BOTH sides of the commit (same rule as

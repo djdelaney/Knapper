@@ -48,7 +48,16 @@ public static partial class SecretScanner
     private static partial Regex GoogleApiKey();
 
     // Header and payload are base64url JSON, so both open with "eyJ" ('{"').
-    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")]
+    //
+    // Anchored to the START of an unbroken run of token characters, then
+    // atomically to the first "eyJ" in it. `-` is in the class, so with a bare
+    // `\beyJ` a run of "eyJ-eyJ-…" restarted at every fourth character and
+    // re-read the rest of the run each time: quadratic, minutes for one
+    // crafted 5 MB line, under the vault locks. Every start in a run ends at
+    // the same place, so the first one matches whenever any does. The match
+    // therefore includes whatever is joined to the front of the token; the
+    // `token` group is what may be masked and shown.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])(?>[A-Za-z0-9_\-]*?\b(?=eyJ))(?<token>eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})")]
     private static partial Regex Jwt();
 
     // No leading \b, so compound names match too (openaiApiKey, client_secret,
@@ -94,8 +103,10 @@ public static partial class SecretScanner
             foreach (var (kind, pattern) in Patterns)
             {
                 var match = pattern.Match(lines[i]);
-                if (match.Success)
-                    findings.Add(new Finding(file, i + 1, kind, Mask(match.Value)));
+                if (!match.Success)
+                    continue;
+                var token = match.Groups["token"];
+                findings.Add(new Finding(file, i + 1, kind, Mask(token.Success ? token.Value : match.Value)));
             }
         }
         return findings;

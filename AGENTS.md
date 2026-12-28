@@ -870,6 +870,18 @@ are deployed, uploads are off until a deployment enables them.
   drift into disagreeing; oversized files FOUND never degrade `/up` to 503 —
   nothing is blocked, and a permanent alert nobody can clear is how a monitor
   gets ignored (`OversizedBackstopTests`).
+- **Every content write is secret-scanned on the POST-TRANSFORM bytes, with
+  the committer's own rule** (`RequireNoSecrets` → `SecretScanPolicy.Scan`,
+  beside every `RequireSyncable` call; batch during VALIDATE), refused
+  `SecretDetected`. Scanning only what a write ADDED is the silent way to
+  break it: the committer scans the whole staged file, so an edit elsewhere
+  in a note that already holds a match gets a success receipt and then
+  refuses EVERY vault commit, and a secret completed across an append's join
+  is in neither half. Edit, append and batch scan with the path locks held, so a new pattern
+  must be LINEAR on hostile input: the JWT one was quadratic, minutes for one
+  crafted line. Deletes are not scanned, and a move only when the new
+  extension makes a file over the scan cap one the committer reads. Pinned
+  by `SecretWriteTests`.
 - **An oversized note made on another device is refused at ITS upload, and
   the completeness envelope is over what Sync delivered.** Measured
   2026-09-26: the originating Obsidian client logs "File too large to sync"
@@ -1021,7 +1033,7 @@ are deployed, uploads are off until a deployment enables them.
   size cap is for ATTACHMENTS: text formats are scanned at any size, or every
   note between the cap and Sync's ceiling enters history unscanned. **WHICH
   bytes are scanned and HOW they are decoded is `SecretScanPolicy`'s alone**
-  (`ShouldScan`, `Decode`), shared with the upload commit's pre-landing scan:
+  (`ShouldScan`, `Decode`), shared with the scan before every content write:
   a pre-scan narrower than the committer admits exactly the files that then
   refuse every commit (a Latin-1 `.env`, a key inside a binary under the cap).
   The committer reads blobs as raw BYTES (`GitProcess.RunBytes`) and decodes
