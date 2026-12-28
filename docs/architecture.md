@@ -31,7 +31,7 @@ Agent shell (curl + grant token) ──► cloudflared ──► Knapper.Mcp /tr
 | Project | Kind | Purpose |
 |---|---|---|
 | `Knapper.Core` | library | Everything that touches vault bytes: path containment, hashing, atomic commits, locks, query services, mutation service, gates, audit, git job, transfer grants (snapshot reader, grant store). No ASP.NET, no MCP types. |
-| `Knapper.Mcp` | web app | The MCP host: 18 locked tools over Streamable HTTP, Cloudflare Access origin validation, HostGuard, `/health` + `/up`, and the `/transfer` prefix (`TransferEndpoint.cs`: download grants served from in-memory snapshots, upload grants staged in memory and committed over MCP). Thin — tools map wire shapes to Core calls. The write tools' convention clauses are composed at startup from `Conventions:*` (`Tools/VaultConventions.cs`) and budget-checked there. |
+| `Knapper.Mcp` | web app | The MCP host: 19 locked tools over Streamable HTTP, Cloudflare Access origin validation, HostGuard, `/health` + `/up`, and the `/transfer` prefix (`TransferEndpoint.cs`: download grants served from in-memory snapshots, upload grants staged in memory and committed over MCP). Thin — tools map wire shapes to Core calls. The write tools' convention clauses are composed at startup from `Conventions:*` (`Tools/VaultConventions.cs`) and budget-checked there. |
 | `Knapper.Cli` | exe (`knapper`) | Admin: `git-init`, `commit` (the snapshot job systemd runs), `status`, `doctor`, `audit-tail`, `lint --accept` (records the lint baseline — the only thing that moves it). Shares Core, so the commit job uses the *same* lock implementation as mutations. |
 | `tools/Knapper.LockProbe` | exe | Child process for genuine two-process lock tests. |
 | `tools/Knapper.MutationProbe` | exe | Child process for two-process stale-edit / create races through the real `VaultMutationService`. |
@@ -75,6 +75,8 @@ Core/
     QueryCursor.cs         fingerprint-bound continuation cursors
     QueryModels.cs         QueryEnvelope<T> + all query/response records
     WikiLink.cs            THE wikilink/note-shape parser (fences, inline code, tables) — lint and the convention checks share it
+    LinkGraph.cs           which file a [[link]] means, over the whole vault — lint and backlinks share it
+    BacklinksService.cs    vault_backlinks: every link to one file, read from LinkGraph
     VaultLintService.cs    vault_lint: link-graph + table checks over a whole-vault index, diffed against the accepted baseline commit
     LintBaselineStore.cs   the accepted baseline's record (Lint:BaselinePath, outside the vault)
   Mutation/

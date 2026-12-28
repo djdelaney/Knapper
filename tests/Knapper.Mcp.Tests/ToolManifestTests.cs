@@ -156,7 +156,7 @@ public class ToolManifestTests : IClassFixture<KnapperMcpFactory>
         // Nothing failed; it was simply a contract with a hole in it.
         var tools = (await ListToolsAsync()).ToDictionary(t => t.GetProperty("name").GetString()!);
 
-        foreach (var name in new[] { "vault_files", "vault_search", "vault_search_frontmatter" })
+        foreach (var name in new[] { "vault_files", "vault_search", "vault_search_frontmatter", "vault_backlinks" })
         {
             var properties = Schema(tools[name], "outputSchema").ShouldNotBeNull().GetProperty("properties");
             foreach (var field in new[]

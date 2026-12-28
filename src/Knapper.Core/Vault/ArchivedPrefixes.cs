@@ -97,7 +97,7 @@ public sealed class ArchivedPrefixes
 
     /// <summary>
     /// The same answer as <see cref="ExcludedFor(IEnumerable{string?})"/> for
-    /// the single-scope surfaces (vault_files, vault_lint, frontmatter).
+    /// the single-scope surfaces (vault_files, vault_lint, vault_backlinks, frontmatter).
     /// </summary>
     public ArchivedPrefixes ExcludedFor(string? queryScope) => ExcludedFor([queryScope]);
 

@@ -80,6 +80,8 @@ public class ToolResponseConformanceTests
         });
         await Call("vault_search_frontmatter", new { field = "status" });
         await Call("vault_lint", new { pathPrefix = "conformance" });
+        (await Call("vault_backlinks", new { path = "Notes/Daily.md" }))
+            .GetProperty("items").GetArrayLength().ShouldBe(1);
         foreach (var mode in new[] { "matches", "files", "counts" })
             await Call("vault_search", new { pattern = "needle", mode });
         // Context arrays are the only optional item fields that ever appear;
