@@ -101,9 +101,10 @@ gets its data:
 | `vault_search` counts | whenever the rg stream ran to completion, cursor or not | the sum accumulates above the cursor filter; a final page never fills, so nothing stops rg early |
 | `vault_search` matches | on a complete stream | the page size or `MaxOutputBytes` cutting the stream leaves a lower bound, not a total |
 | `vault_search` files | never | it counts FILES, not matches; a number here would answer a different question than the field name asks |
+| `vault_lint`, `vault_backlinks` | always | the whole link graph is built before the first item is emitted |
 | `vault_search_frontmatter` | first complete page only | continuation pages do not re-examine what is behind the cursor |
 
-The trap is the middle two: "no cursor" is NOT the condition — completion is.
+The trap is the two middle `vault_search` rows: "no cursor" is NOT the condition — completion is.
 `SearchCounts` demanded both, which withheld the total on every page of a
 paginated search including the last, i.e. exactly when a caller cannot get it
 any other way than paging to exhaustion and summing. And whatever a surface
@@ -516,10 +517,11 @@ Directory.Build.props <Version>          the one carrier
   Decided 2026-09-27 (Dan; detail in the proposal's §13): tier 1 on by
   default, suppression by baseline only (no in-vault ignore comments), and
   the assertions file is a note, not a `.yml`.
-- **Obsidian-flavored queries** (backlinks, tags-as-index) — backlinks
-  DECIDED 2026-09-27 (Dan): the link graph lint already builds becomes its
-  own query tool, one graph shared by both, never a second index. Tags-as-index
-  stays gated on agents demonstrably needing more than frontmatter +
+- **Obsidian-flavored queries** (backlinks, tags-as-index) — backlinks BUILT
+  2026-12-28 as `vault_backlinks`, over `LinkGraph`, which lint now shares
+  (decided 2026-09-27: one graph, never a second index). It covers wikilinks
+  and embeds only: the parser does not read markdown-style links, and the
+  tool's description says so. Tags-as-index stays gated on agents demonstrably needing more than frontmatter +
   full-text.
 - **Archived subtrees** — BUILT 2026-09-05 (`Vault:ArchivedPrefixes`). Grew
   out of the entry below: instructing agents to leave `Archive/` alone only

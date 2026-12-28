@@ -38,7 +38,7 @@ public sealed class VerifyCommandTests : IDisposable
         // passed the line above, exit 0, no skips, against a manifest Claude
         // Code rejected outright. The count rides on the ok line so an
         // operator can see the check actually inspected thirteen schemas.
-        output.ShouldContain("ok    every published tool schema is one a client can load (18 schemas)");
+        output.ShouldContain("ok    every published tool schema is one a client can load (19 schemas)");
         output.ShouldContain("ok    the /transfer prefix answers only with transfer refusals (downloads off — the origin's " +
             "transfer route answered; uploads off — the origin's transfer route answered; encoded-slash escape: " +
             "refused by the origin's transfer catch-all)");
@@ -414,7 +414,7 @@ public sealed class VerifyCommandTests : IDisposable
 
         var (code, output) = RunVerifyRaw("--url", url, "--expect-read-only");
         code.ShouldBe(0, output);
-        output.ShouldContain("ok    tools/list is EXACTLY the locked read-only surface (9 tools)");
+        output.ShouldContain("ok    tools/list is EXACTLY the locked read-only surface (10 tools)");
         output.ShouldContain("ok    the mutation surface is ABSENT (read-only profile)");
 
         var (plainCode, plain) = RunVerifyRaw("--url", url);

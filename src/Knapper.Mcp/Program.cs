@@ -122,6 +122,7 @@ builder.Services.AddSingleton(sp =>
     return new LintBaselineStore(lint.BaselinePath);
 });
 builder.Services.AddSingleton<VaultLintService>();
+builder.Services.AddSingleton<BacklinksService>();
 builder.Services.AddSingleton(sp => new VaultMutationService(
     sp.GetRequiredService<VaultPathResolver>(),
     sp.GetRequiredService<VaultLockManager>(),
