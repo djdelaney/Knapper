@@ -1,8 +1,7 @@
 # Proposal: transfer grants — moving files between agents and the vault
 
-**Status: download direction BUILT and DEPLOYED (v0.13.0, 2026-11-08);
-upload direction BUILT 2026-11-08 on branch `transfer-grants-upload`
-(unreleased; off by default). Reviewed 2026-11-08; the review's findings are folded
+**Status: both directions BUILT and DEPLOYED: downloads in v0.13.0, uploads
+in v0.14.0, both 2026-11-08. Each is off by default. Reviewed 2026-11-08; the review's findings are folded
 in below.** Consolidated 2026-11-07 from the upload-grants proposal of
 2026-09-05 and its three amendments. Everything below is current; nothing
 here is superseded by a later section. The earlier versions are in this
@@ -52,7 +51,7 @@ proportion to the file. Chunked appends make it quadratic in chunk count.
 And the receipt proves only sent→disk, never source→sent: a transcribed CSV
 can lose rows and still earn a perfect `Verified: true`
 ([bulk-ingest.md](bulk-ingest.md) has the full analysis). Binary content
-cannot enter at all. Once built, this design replaces bulk-ingest.md's
+cannot enter at all. This design replaces bulk-ingest.md's
 "build nothing yet" recommendation for files already on an agent's disk.
 
 **Getting a file OUT onto the agent's disk.** `vault_read` refuses anything
@@ -1087,8 +1086,8 @@ on this hostname can be made tight. It can, with the one encoded-slash case
 handed to the origin.
 
 Measured only once a Bypass application exists, so these are deployment
-checks, not gates on the code. Status as of 2026-11-08, v0.13.0 in
-production with downloads on:
+checks, not gates on the code. Status as of 2026-11-08, with downloads
+measured on v0.13.0 and uploads on v0.14.0, both in production:
 
 - `/transfer/uploads/*` and `/transfer/downloads/*` reach the origin and each demand their own
   grant scheme (the refusal carries `WWW-Authenticate: KnapperUpload` or
@@ -1097,7 +1096,8 @@ production with downloads on:
   and a Bypass policy behaved exactly as the Service Auth stand-in predicted
   — the encoded-slash escape and bare `/transfer` reach the origin's 404,
   while `/transferx`, `/transfer/../mcp` and `/mcp` stay with the host app.
-  Uploads: once built;
+  **Observed for uploads (v0.14.0):** real PUTs staged through the public
+  edge and committed (runbook §6.7);
 - `/up` and the MCP root are unchanged, and wrong Host and wrong method are
   refused. **Observed**, within a 17-ok `knapper verify` run;
 - a 2–5 MB PUT carrying `Expect: 100-continue` and a 5 MiB GET both pass
@@ -1106,8 +1106,7 @@ production with downloads on:
   `Expect` header, so the interim-response question only exists for
   HTTP/1.1 clients. The cost of a surprise is bounded: a lost 100
   costs one second per upload (§6), and Cloudflare documents request bodies
-  far above the 5 MiB ceiling. **Observed for the GET direction** at 2.3 MB
-  (the PUT waits for upload);
+  far above the 5 MiB ceiling. **Observed for the GET direction** at 2.3 MB;
 - the principal shape across two harnesses (§8.2). The edge's
   authentication log does not record Managed OAuth sign-ins (observed
   2026-11-08: thirty days showed only service-token traffic), so this is
@@ -1248,7 +1247,8 @@ later reader can tell a settled question from an unasked one.
    expected counts, and two rounds of clients reconnecting to see new
    tools. The stubs are inert: no upload configuration, store or route
    logic exists until upload is built, and `Upload:Enabled: true` refuses to
-   boot until then rather than enabling nothing.
+   boot until then rather than enabling nothing. (Upload was built the same
+   day and shipped in v0.14.0, so no stub remains.)
 5. **Rate limiting: CLOSED 2026-11-08, authenticate first, limit only
    refusals** (§11). Every request comes from the tunnel's loopback peer, so
    a limiter has no client identity to key on, and a global limiter that runs
@@ -1275,8 +1275,9 @@ later reader can tell a settled question from an unasked one.
   assertion on the MCP route, so an edge surprise reaches a 401, not the
   vault. Gate zero's path-handling measurement passed the same day (§9),
   and the same day the owner chose one `/transfer` prefix on the existing
-  hostname over a separate one (decision 6). Still open: the deployment
-  checks §15 lists.
+  hostname over a separate one (decision 6). Most deployment
+  checks were then observed in production; §15 records what was measured and
+  what was not (a second harness, and a GET larger than 2.3 MB).
 - **The download threat model (§3, §5, §16.2).** Does serving only
   in-memory snapshots bound a GET authentication defect the way §3 claims?
   Is the audited prepare enough record of what left the vault?

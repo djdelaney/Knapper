@@ -12,7 +12,9 @@
 > against a single-use grant, the vault write happens at an authenticated MCP
 > commit, and `knapper verify` probes the route with a named refusal.
 
-**Status: proposed, not built. Written 2026-09-03.** Nothing here describes
+**Status: `vault_ingest` was never built, and upload grants now cover its main
+case (see above). Written 2026-09-03**, before they existed, so "Knapper has
+no upload-from-path" below describes that date. Nothing here describes
 shipped behavior. The recommendation is **build nothing yet** — §3 is a
 workflow that uses only tools that already exist. §4 onward exists so that
 if the frequency ever justifies a tool, the shape is decided before anyone
@@ -445,6 +447,11 @@ filenames, and the note itself always written through Knapper.** Anything
 looser and the line stops being bright.
 
 ## 8. Recommendation
+
+> **Overtaken in part (2026-11-08).** For a file already on an agent's disk,
+> use an upload grant where the deployment enables them; that includes the
+> agent-fetched assets of case (d). What follows is the original
+> recommendation, which still applies where uploads are off.
 
 **Use §3. Build nothing.** Chunked appends should not be used for case (a)
 or (b) content at any size that needs more than one call — not primarily for

@@ -1,8 +1,10 @@
 # Proposal: vault lint
 
 **Status: partly built. Written 2026-08-24.** `vault_lint` (the tier-1 link
-checks) shipped in 0.6.0, and the §5 baseline was built 2026-09-27; the rest is still a
-proposal. For what Knapper does today, read
+checks) shipped in 0.6.0, the §5 baseline was built 2026-09-27, and the link
+graph became its own query, `vault_backlinks`, on 2026-12-28. Still a proposal:
+`knapper lint` reporting and its timer, a `paths` argument, tier 1's non-link
+checks, and tiers 2 and 3. For what Knapper does today, read
 [architecture.md](../architecture.md) and [usage.md](../usage.md). This
 document exists so the shape is decided before anyone touches
 `ToolSurface.All`, because a tool name is a locked contract from the moment
@@ -194,9 +196,8 @@ resolve?" is what Obsidian's own unresolved-links pane answers; every vault
 wants it, and none of it encodes anybody's facts. It needs a link graph over
 filename, frontmatter aliases, heading anchors and block ids — which is the
 same substrate as the "Obsidian-flavored queries (backlinks, tags-as-index)"
-idea already scoped in [extending.md](../extending.md). If lint is built,
-that idea is half-built as a side effect; decide deliberately whether to
-expose the graph as its own query capability or keep it internal.
+idea in [extending.md](../extending.md). The backlinks half is built, as
+`vault_backlinks` over the same graph (§13).
 
 **Tier 2 is where taste lives.** The prototype's done/pending/conditional
 word lists are Dan's vocabulary — `done`, `complete`, `proven` against
@@ -483,10 +484,10 @@ off), and require an explicit ordinary path.
 Lint on CT 106 inherits the deployment's known one: Obsidian Sync's ~5 MB
 per-file ceiling is symmetric, so a note over it never reaches the container,
 and the vault Knapper serves is a strict subset of Helios with nothing local
-saying so. "Clean" therefore means clean over what Knapper can see. This is
-recorded, not solved, and is the same open item as
-[extending.md](../extending.md) "Files Helios has that CT 106 does not" — if
-that gets an answer, lint gets it too.
+saying so. "Clean" therefore means clean over what Knapper can see. Closed
+2026-09-26 as a documented limit: such a note is refused at the originating
+device's upload, so there is nothing on CT 106 to detect
+([extending.md](../extending.md), "Oversized notes made on another device").
 
 ## 12. Cost of shipping the tool
 
@@ -510,13 +511,11 @@ Not free, and worth stating so the decision is priced:
   link-family, so the first-run flood is real and the baseline is what
   removes it — which makes default-on a reason for the baseline to land
   before `knapper lint` and the timer, not after.
-- **What ships first?** The measurement rules out a cheap structural-only
-  first slice — it would find zero. The live question is whether slice one is
-  `vault_lint` alone (MCP tool, explicit path scope, no baseline, no CLI, no
-  timer) with the baseline plus `knapper lint` plus the timer following as
-  slice two, or whether the baseline lands with the first ship. Deferring it
-  is defensible only while there is no timer to keep alive, and at ~13 new
-  unresolved links a month that deferral has a shelf life. Dan's call.
+- ~~What ships first?~~ **SETTLED by what shipped:** `vault_lint` alone in
+  0.6.0, with the baseline following on 2026-09-27. The measurement had ruled
+  out a cheap structural-only first slice, which would have found zero.
+  `knapper lint` reporting and the timer are still unbuilt; the baseline they
+  were waiting on now exists.
 - ~~Expose the link graph as a query capability or keep it internal to
   lint?~~ **DECIDED 2026-09-27 (Dan): its own query capability** — BUILT
   2026-12-28 as `vault_backlinks` (the name is a locked contract from first

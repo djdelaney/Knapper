@@ -76,9 +76,10 @@ client-fit half of the contract. The full per-finding review record lives
 in git history (the review documents and their dated remediation banners
 were committed before being retired — search the log for "review"). Open
 decisions and deliberately-closed questions are consolidated in
-[docs/extending.md](docs/extending.md). Helios cutover is gated on the
-live CT 106 sequence — the §8b behavioral smoke test, tunnel fail-closed
-checks, alert-path exercises, backup acceptance, and explicit sign-off:
+[docs/extending.md](docs/extending.md). It runs in production on CT 106;
+the acceptance sequence for a new deployment — the §8b behavioral smoke
+test, tunnel fail-closed checks, alert-path exercises, backup acceptance,
+and explicit sign-off — is
 [ops/ct106-runbook.md](ops/ct106-runbook.md) §§8b–9. This paragraph
 intentionally stays vague enough not to rot — trust those, not this.
 

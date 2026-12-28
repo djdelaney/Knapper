@@ -443,7 +443,10 @@ Directory.Build.props <Version>          the one carrier
   three reporting surfaces agree. Both failure modes are otherwise silent —
   each surface keeps returning something version-shaped.
 
-## Ideas already scoped (not yet built)
+## Ideas already scoped
+
+Some of these have since been built, in whole or in part, and say BUILT where
+they have. They stay here for the reasoning and for what is left.
 
 - **Response budget** — [proposals/response-budget.md](proposals/response-budget.md)
   (2026-09-29). Clients refuse results that are too large while the journal logs
@@ -714,7 +717,7 @@ Directory.Build.props <Version>          the one carrier
      provider — permanent machinery in the log path, which is more than
      either alternative costs.
 
-  **Dan's call.** On the measurements, (1) is now the recommendation: it is
+  **Decided: (1), built in 0.11.1.** On the measurements it was the choice: it is
   the only one that removes the cause rather than hiding the symptom, and
   its downside is a file, not a blind spot. The objection to it — "that puts
   real keys on disk for a feature nothing uses" — is weak in exactly

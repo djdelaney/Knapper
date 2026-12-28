@@ -8,8 +8,10 @@
 > through the tools. Nothing was written by hand. Still open:
 > - S1/S4 are labelled illustrations. Their tool names and error codes are
 >   real, but they aren't screen captures.
-> - Mobile nav menu; absolute `og:image` URL once a domain exists.
-> - Pages must be enabled in the repo settings (Source: GitHub Actions).
+> - Mobile nav menu; absolute `og:image` URL (it is still a relative path).
+>
+> The page is live at <https://djdelaney.github.io/Knapper/> (checked
+> 2026-12-28).
 
 This folder is the approved landing page design, exported as a plain static site.
 No framework, no build step, no runtime dependencies beyond Google Fonts.
