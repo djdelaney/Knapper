@@ -46,10 +46,14 @@ operator can reach. `Mcp:LogToolCalls` defaults to true and the production
 unit does not override it.
 
 Client-side transcript mining reaches every other surface (checked
-2026-09-29), and it sees what the journal cannot: tool arguments, payload
-sizes, and failures that happen in the client and never reach the server.
+2026-09-29), and it sees what the journal cannot: tool arguments, and
+failures that happen in the client and never reach the server.
 One such failure is a result refused as too large, which the journal logs
-as `ok` ([proposals/response-budget.md](proposals/response-budget.md)).
+as `ok` ([proposals/response-budget.md](proposals/response-budget.md)). Each
+call's response size is in the journal (`ResponseChars`), and the script's
+RESPONSE SIZE block shows its spread per tool and how many passed 50,000
+characters, just under the smallest refusal seen. That counts responses a
+client may have refused, not refusals.
 
 | Surface | Where its tool calls are recorded |
 |---|---|

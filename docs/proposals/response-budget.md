@@ -1,6 +1,7 @@
 # Proposal: a response budget for read-shaped tools
 
-**Status: not built. Written 2026-09-29.** For what Knapper does today, read
+**Status: phase 4.0 (size logging) built 2026-12-28; the rest is not built.
+Written 2026-09-29.** For what Knapper does today, read
 [architecture.md](../architecture.md) and [usage.md](../usage.md). This
 proposal covers `vault_read`, `vault_batch_read` and `vault_search`. It
 changes how large results are shaped, and two of its phases change the
@@ -93,7 +94,11 @@ before any budget is picked.
 
 ## 4. Proposal: four phases, cheapest and least contractual first
 
-### 4.0 Measure it on the server (patch)
+### 4.0 Measure it on the server (patch) — BUILT 2026-12-28
+
+Built as `ResponseChars`, with one difference from the text below: `Run`
+finishes before the SDK serializes the result, so the line is written from
+the `tools/call` filter (`PendingCallLog`). A failed call logs null.
 
 Add the response's **text-block length in characters** to the per-call
 journal line `ToolSupport.Run` already writes. Teach `call-economics.sh` to
