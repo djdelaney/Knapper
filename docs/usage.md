@@ -249,7 +249,7 @@ as new after every accept. `knapper lint --accept` lists such files.
 
 ## The tool surface
 
-Eighteen tools, all responses structured content. List/search responses
+Nineteen tools, all responses structured content. List/search responses
 wear the completeness envelope (`items`, `truncated`, `nextCursor`,
 `scannedFiles`, `totalMatches`, `generationStart/End`,
 `changedDuringQuery`); `truncated: false` means the scope was exhaustively
@@ -281,6 +281,7 @@ manifest.
 | `vault_search` | `pattern` (+`literal`), `caseMode` smart/sensitive/insensitive, `wholeWord`, `multiline`, `pathPrefixes` (max 64), `includeGlobs`/`excludeGlobs` (raw rg semantics, case-sensitive), `extensions` (sugar, case-INsensitive on both surfaces), `contextBefore/After`, `mode` matches/files/counts, paging. Every mode returns the same item shape — `path` always, plus `line`/`column`/`text` (+`contextBefore`/`contextAfter`) in matches mode and `count` in counts mode; fields a mode does not fill are omitted. |
 | `vault_search_frontmatter` | `field`, `op` exists/equals/contains, `value`, `pathPrefix`. Response lists `unparseableFiles` — check it before trusting "no match". |
 | `vault_lint` | `pathPrefix`, `checks` (`unresolved_link`, `ambiguous_link`, `broken_anchor`, `table_pipe`, `table_needs_blank_line`), paging. Read-only link-graph checks, plus one structural one: a table with no blank line above its header row is absorbed into the paragraph — or the bullet — above it and renders as literal pipes (a table under a heading is fine and is not reported, nor is one inside a code fence or an indented code block). `pathPrefix` scopes what is REPORTED; the index is always whole-vault, since a link inside the scope can point anywhere. Embeds are not checked. Response lists `unexaminedFiles` — unreadable notes are valid link targets but their headings are unknown, so anchor findings against them are suppressed. Findings are observations, not a work list. With a `Lint:BaselinePath` baseline accepted, only findings absent from it are returned — `baselineCommit` names it, `suppressedByBaseline` counts the backlog, `all: true` includes it; `baselineCommit: null` means nothing was suppressed. |
+| `vault_backlinks` | `path` (a note or an attachment, extension included), `pathPrefix` (which notes are reported as sources), paging. Every `[[wikilink]]` and `![[embed]]` that points at the file, resolved by the same link graph as `vault_lint`, so links by alias, partial path or relative path are found and same-named notes elsewhere are not. Items carry `path`/`line`/`column`, `link` (exact text, usable as a `vault_edit` anchor), `fragment`, `isEmbed`, and `ambiguous` (the link matches several files and nothing settles which). Markdown-style links (`[text](note.md)`) are NOT covered. `[[#Heading]]` links within the file are left out; links to itself by name are listed. A missing path is `[NotFound]`, never an empty list. `totalMatches` is known on every page. Check `unexaminedFiles` before trusting "nothing links here". |
 
 ### Transfer grants
 
@@ -420,11 +421,11 @@ Tool errors are structured MCP errors whose message leads with the code:
   as a real MCP client over the same transport agents use. **Read-only, and
   it must stay that way**: it is pointed at the production vault, where a
   stray write syncs to the user's devices. Checks `tools/list` against the
-  locked 18 names (a partially-registered surface answers without
+  locked 19 names (a partially-registered surface answers without
   complaint), the routing instruction, scan evidence on a no-match search
   (the live ripgrep-15 check), the completeness envelope, whole-file SHAs,
   and a typed `[NotFound]` from the mutation surface. The tool line reports
-  the count it saw (`ok tools/list is EXACTLY the locked surface (18 tools)`)
+  the count it saw (`ok tools/list is EXACTLY the locked surface (19 tools)`)
   — the set comparison is the stronger check, but a deployment checklist that
   asks for a number should not have to go get it from a second call. Through a tunnel it
   also checks the ingress contract: unauthenticated callers refused,

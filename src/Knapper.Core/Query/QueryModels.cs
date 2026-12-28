@@ -427,6 +427,54 @@ public sealed record LintResult(
         Items, Truncated, NextCursor, ScannedFiles, ReturnedItems, TotalMatches,
         GenerationStart, GenerationEnd, ChangedDuringQuery, ExcludedPrefixes);
 
+public sealed record BacklinksQuery
+{
+    /// <summary>The file whose inbound links are wanted: a note or an attachment.</summary>
+    public required string Path { get; init; }
+    /// <summary>Directory whose notes are reported as SOURCES; the graph is always whole-vault.</summary>
+    public string? PathPrefix { get; init; }
+    public int? MaxResults { get; init; }
+    public string? Cursor { get; init; }
+}
+
+/// <summary>
+/// One link to the queried file. <see cref="Link"/> is the text exactly as
+/// written, so it can be used as a <c>vault_edit</c> anchor.
+/// </summary>
+public sealed record Backlink(
+    string Path,
+    int Line,
+    int Column,
+    string Link,
+    /// <summary>The heading the link points at, or '^id' for a block; null for the whole file.</summary>
+    string? Fragment,
+    bool IsEmbed,
+    /// <summary>
+    /// The link matches several files, this one among them, and nothing
+    /// settles which. Reported rather than dropped: a rename could break it.
+    /// </summary>
+    bool Ambiguous);
+
+/// <summary>
+/// The completeness envelope, FLAT, plus the notes that could not be read.
+/// "Nothing links here" is only exhaustive once that list is empty.
+/// </summary>
+public sealed record BacklinksResult(
+    IReadOnlyList<Backlink> Items,
+    bool Truncated,
+    string? NextCursor,
+    int? ScannedFiles,
+    int ReturnedItems,
+    long? TotalMatches,
+    long GenerationStart,
+    long GenerationEnd,
+    bool ChangedDuringQuery,
+    IReadOnlyList<string> UnexaminedFiles,
+    IReadOnlyList<string> ExcludedPrefixes)
+    : QueryEnvelope<Backlink>(
+        Items, Truncated, NextCursor, ScannedFiles, ReturnedItems, TotalMatches,
+        GenerationStart, GenerationEnd, ChangedDuringQuery, ExcludedPrefixes);
+
 /// <summary>
 /// What <c>knapper lint --accept</c> recorded: the commit, the one it replaced
 /// (null for a first accept, or when the old record was unusable), the

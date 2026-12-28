@@ -223,3 +223,35 @@ public sealed class VaultLintTool(VaultLintService lint, ToolSupport support)
             All = all,
         }, ct));
 }
+
+[McpServerToolType]
+public sealed class VaultBacklinksTool(BacklinksService backlinks, ToolSupport support)
+{
+    [McpServerTool(Name = "vault_backlinks", UseStructuredContent = true, ReadOnly = true, OpenWorld = false)]
+    [Description(
+        "List every [[wikilink]] and ![[embed]] in the vault that points at one file. Use it before renaming, " +
+        "moving or deleting a note: vault_move does NOT rewrite links. Prefer it to searching for the name, which " +
+        "misses links by alias or partial path and matches same-named notes elsewhere. " +
+        "NOT covered: markdown-style links ([text](note.md)) — search for those separately. " +
+        "Each item is one link: path/line/column of the note it is written in, 'link' (the exact text, usable as a " +
+        "vault_edit anchor), 'fragment' (the #heading or ^block it names, else null), isEmbed, and ambiguous=true " +
+        "when the link matches several files and nothing settles which. [[#Heading]] links inside the file itself " +
+        "are left out; a file linking to itself by name is listed. " +
+        "A path that does not exist is [NotFound], never an empty list. " +
+        "Responses wear the completeness envelope, and totalMatches is known on every page. unexaminedFiles lists " +
+        "notes that could not be read: 'nothing links here' is exhaustive only once it is empty." +
+        VaultConventions.ArchivedScope)]
+    public BacklinksResult Backlinks(
+        [Description("Vault-relative path of the linked-to file, extension included; attachments work too")] string path,
+        [Description("Only report links written in notes under this directory; omit for the whole vault")] string? pathPrefix = null,
+        [Description("Page size (server-capped)")] int? maxResults = null,
+        [Description("Continuation cursor from a previous truncated response")] string? cursor = null,
+        CancellationToken ct = default) =>
+        support.Run("vault_backlinks", () => backlinks.Find(new BacklinksQuery
+        {
+            Path = path,
+            PathPrefix = pathPrefix,
+            MaxResults = maxResults,
+            Cursor = cursor,
+        }, ct));
+}

@@ -518,9 +518,9 @@ Not free, and worth stating so the decision is priced:
   is defensible only while there is no timer to keep alive, and at ~13 new
   unresolved links a month that deferral has a shelf life. Dan's call.
 - ~~Expose the link graph as a query capability or keep it internal to
-  lint?~~ **DECIDED 2026-09-27 (Dan): its own query capability**
-  (`vault_backlinks` or similar — the name is not chosen, and it is a locked
-  contract from first ship). It is a new tool, so a minor bump, the
+  lint?~~ **DECIDED 2026-09-27 (Dan): its own query capability** — BUILT
+  2026-12-28 as `vault_backlinks` (the name is a locked contract from first
+  ship). It is a new tool, so a minor bump, the
   `ToolNames`/`ToolSurface.All` lockstep, and the `verify` tool count move
   with it; the graph stays ONE implementation that lint and the query both
   read, never a second index to disagree with the first.

@@ -27,7 +27,7 @@ namespace Knapper.Core.Query;
 /// makes it a table.
 ///
 /// What it deliberately does NOT do: resolve anything. Resolution needs the
-/// whole-vault index and lives in <see cref="VaultLintService"/>; this class
+/// whole-vault index and lives in <see cref="LinkGraph"/>; this class
 /// is pure over one file's text so the false-positive corpus can be pinned
 /// without a filesystem.
 /// </summary>

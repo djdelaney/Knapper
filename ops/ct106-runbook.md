@@ -1784,7 +1784,7 @@ A failure here means the service is not the build just installed. Do not
 "restart again and see" — go to §10.4.
 
 The `tools/list` line reports the count it saw (`ok tools/list is EXACTLY the
-locked surface (18 tools)`), so the acceptance checklist's "18 tool names" is
+locked surface (19 tools)`), so the acceptance checklist's "19 tool names" is
 answered by this run rather than by a second `tools/list` call by hand.
 
 **Read the header and the tally, not only the verdict.** The first line names
